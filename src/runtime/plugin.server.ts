@@ -10,12 +10,12 @@ import { SSR_MARKER_ATTR } from './dead-load-bridge'
  * Что именно скрипт делает на помеченном документе — `dead-load.ts`, пункт 8.
  *
  * Почему метку ставит плагин. «Настоящий SSR» от «SPA-оболочки» отличает только то, создавалось ли Nuxt-приложение
- * на сервере, а плагины исполняются ровно тогда, когда оно создаётся. Проверено по исходникам Nuxt
- * (`@nuxt/nitro-server/dist/runtime/utils/renderer/build-files.mjs`, 4.4.2 и 4.5.2):
+ * на сервере, а плагины исполняются ровно тогда, когда оно создаётся. Проверено по исходникам Nuxt: `nuxt` 4.7.0
+ * (`nuxt/dist/runtime/server/renderer/build-files.js` и `index.js`, сервер Nitro v3) и `@nuxt/nitro-server` 4.4.2,
+ * 4.5.2 (`dist/runtime/utils/renderer/build-files.mjs`, `handlers/renderer.mjs`):
  *   - `getRenderer(ssrContext)` возвращает `getSPARenderer()`, если `NUXT_NO_SSR || ssrContext.noSSR`, иначе
- *     `getSSRRenderer()`. `NUXT_NO_SSR` — глобальный `ssr: false`; `ssrContext.noSSR` выставляет
- *     `handlers/renderer.mjs` для `routeRules.ssr === false`, а `middleware/no-ssr.mjs` — для запроса с
- *     заголовком `x-nuxt-no-ssr`;
+ *     `getSSRRenderer()`. `NUXT_NO_SSR` — глобальный `ssr: false`; `ssrContext.noSSR` выставляет рендерер для
+ *     `routeRules.ssr === false`, а middleware `no-ssr` — для запроса с заголовком `x-nuxt-no-ssr`;
  *   - SPA-рендерер собирает оболочку через `createRenderer(() => () => {}, { renderToString: () => spaTemplate })`
  *     и серверный entry (`createSSRApp`) не вызывает: приложение не создаётся, плагины не исполняются, `useHead`
  *     ниже не вызывается — метки в оболочке нет;

@@ -27,11 +27,3 @@ function cdnConfigField(cdnURL) {
 export function rewriteHtmlToOrigin(html, rule) {
   return html.replaceAll(rule.fromPrefix, () => rule.toPrefix).replaceAll(cdnConfigField(rule.cdnURL), (_match, key) => `${key}""`);
 }
-export function isHtmlResponse(headers) {
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    if (name.toLowerCase() === "content-type") {
-      return typeof value === "string" && /^text\/html\b/iu.test(value);
-    }
-  }
-  return false;
-}

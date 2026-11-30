@@ -1,5 +1,13 @@
-import { addPlugin, addServerPlugin, createResolver, defineNuxtModule } from '@nuxt/kit'
+import {
+  addNitroPlugin,
+  addPlugin,
+  addRendererPlugin,
+  createResolver,
+  defineNuxtModule,
+  getNitroVersion,
+} from '@nuxt/kit'
 import { defu } from 'defu'
+import type { Nuxt } from 'nuxt/schema'
 
 import {
   buildDeadLoadScript,
@@ -38,11 +46,28 @@ export function shouldEnableClientGuard(opts: ResolvedModuleOptions, isDev: bool
   return true
 }
 
+/* 1.x работает только на Nitro v3: серверная часть написана на `nitro` и `nuxt/server`. Хост на Nitro v2 (`nitropack`)
+   останавливает сборку здесь, а не молча остаётся без заголовков и второго пути (Nuxt по умолчанию лишь отключает
+   модуль с несовместимой `meta.compatibility` и пишет предупреждение). Мажор Nitro Nuxt берёт из package.json
+   проекта: `nitro` — v3, `nitropack` — v2. Проверка здесь, а не `meta.compatibility.nitro`: Nuxt < 5 сверяет это поле
+   с версией `nitropack`, если проект его видит (`@nuxt/kit`, compatibility.ts: «a nuxt <5 host always builds with
+   nitropack»), и на хосте с Nitro v3 даёт ложный отказ (проверено на Nuxt 4.7.0: «currently using 2.14.0»). */
+function assertNitroV3(nuxt: Nuxt): void {
+  if (getNitroVersion(nuxt) === 3) {
+    return
+  }
+  throw new Error(
+    '[@mttzzz/nuxt-stale-deploy-guard] версия 1.x работает только на Nitro v3: добавьте `nitro` в dependencies ' +
+      'проекта (Nuxt выбирает сервер по package.json: `nitro` — Nitro v3, `nitropack` — Nitro v2). ' +
+      'На Nitro v2 оставайтесь на 0.10.x.',
+  )
+}
+
 export default defineNuxtModule<ModuleOptions>({
   meta: {
     name: '@mttzzz/nuxt-stale-deploy-guard',
     configKey: 'staleDeployGuard',
-    compatibility: { nuxt: '^4.0.0' },
+    compatibility: { nuxt: '>=4.7.0', server: 'nitro3' },
   },
   /*
    * Defaults пустой намеренно: defineNuxtModule(...defaults) применяет defu(user, defaults),
@@ -51,6 +76,7 @@ export default defineNuxtModule<ModuleOptions>({
    */
   defaults: {},
   setup(opts, nuxt) {
+    assertNitroV3(nuxt)
     const resolver = createResolver(import.meta.url)
     const resolved: ResolvedModuleOptions = {
       buildIdHeader: opts.buildIdHeader ?? DEFAULTS.buildIdHeader,
@@ -68,26 +94,11 @@ export default defineNuxtModule<ModuleOptions>({
     }
 
     /*
-     * 1) routeRules: defu(user, ours) → user wins. Конкретные пути перекрывают
-     *    глобальные через стандартный nitro pattern matching.
+     * 1) `routeRules` модуль НЕ трогает: Cache-Control (`/**` → no-cache, `/_nuxt/**` → immutable, `/api/**` → no-store,
+     *    service worker → no-store) ставит серверный плагин по умолчанию, только ответу без своего заголовка. Nitro v3
+     *    применяет правило `headers` после ручки, и оно перекрыло бы `Cache-Control` ручки (файлы, образцы голосов,
+     *    `/metrics`) — см. шапку `runtime/cache-policy.ts`. Правила проекта с `headers` по-прежнему главнее модуля.
      */
-    const ourRules: Record<string, { headers: Record<string, string> }> = {}
-    for (const p of resolved.htmlPaths) {
-      ourRules[p] = { headers: { 'cache-control': 'no-cache, must-revalidate' } }
-    }
-    for (const p of resolved.immutablePaths) {
-      ourRules[p] = { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }
-    }
-    for (const p of resolved.apiPaths) {
-      ourRules[p] = { headers: { 'cache-control': 'no-store' } }
-    }
-    ourRules[resolved.serviceWorkerPath] = {
-      headers: {
-        'cache-control': 'no-cache, no-store, must-revalidate',
-        'service-worker-allowed': '/',
-      },
-    }
-    nuxt.options.routeRules = defu(nuxt.options.routeRules, ourRules)
 
     /*
      * 2) Опции в runtimeConfig.public — доступны и на сервере (server-plugin),
@@ -99,12 +110,16 @@ export default defineNuxtModule<ModuleOptions>({
     ) as ResolvedModuleOptions
 
     /*
-     * 3) Server plugin (Nitro) — оставляем всегда: cache-headers нужны и в dev для корректности. Он же включает второй
-     *    путь «через origin» (хук `render:response`, origin-fallback.ts): HTML-документ с маркером `sdg-retry` в query
-     *    при заданном runtime `app.cdnURL` получает адреса ассетов сборки на собственный origin. Опций нет: без
-     *    `app.cdnURL` и без маркера ответ не меняется.
+     * 3) Серверная часть — всегда (cache-headers нужны и в dev для корректности), две регистрации:
+     *    а) плагин Nitro v3 (`server/plugin.ts`, вариант `nitro3`) — заголовки на каждом ответе: `x-app-build-id`,
+     *       Cache-Control по умолчанию и Service-Worker-Allowed (политика — `cache-policy.ts`);
+     *    б) плагин рендерера Nuxt (`server/renderer.ts`, портативный `nuxt/server`) — второй путь «через origin»
+     *       (хук `render:document`, origin-fallback.ts): HTML-документ с маркером `sdg-retry` в query при заданном
+     *       runtime `app.cdnURL` получает адреса ассетов сборки на собственный origin. Опций нет: без `app.cdnURL`
+     *       и без маркера ответ не меняется.
      */
-    addServerPlugin(resolver.resolve('./runtime/server/plugin'))
+    addNitroPlugin({ nitro3: resolver.resolve('./runtime/server/plugin') })
+    addRendererPlugin(resolver.resolve('./runtime/server/renderer'))
 
     /* 4) Client plugin — в dev пропускаем (см. shouldEnableClientGuard + skipInDev option). */
     if (shouldEnableClientGuard(resolved, nuxt.options.dev)) {

@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest'
 /*
  * Второй путь «через origin» на документе, отрендеренном на сервере (fixture `ssr`: `ssr: true`, import map, серверный
  * плагин метки `data-sdg-ssr`). Рендерер здесь собирает приложение на сервере, а не отдаёт оболочку, но хук
- * `render:response` видит тот же готовый HTML. Адрес CDN — с путём и хвостовым слэшем: так проверяется, что префикс
- * ассетов, который считает модуль, совпадает с тем, что настоящий рендерер Nuxt вписал в HTML (`joinRelativeURL`).
- * SPA-оболочка и браузер — origin-fallback-spa.test.ts.
+ * `render:document` плагина рендерера видит тот же готовый HTML. Адрес CDN — с путём и хвостовым слэшем: так
+ * проверяется, что префикс ассетов, который считает модуль, совпадает с тем, что настоящий рендерер Nuxt вписал в
+ * HTML (`joinRelativeURL`). SPA-оболочка и браузер — origin-fallback-spa.test.ts.
  */
 const CDN = 'http://cdn.test/static/'
 const CDN_ASSETS = 'http://cdn.test/static/_nuxt/'
@@ -55,13 +55,15 @@ describe('SSR-документ: маркер sdg-retry при заданном a
     )
   })
 
-  it('заголовки сохранены, Content-Length — длина переписанного тела', async () => {
+  it('заголовки сохранены, переписанный документ приходит целиком', async () => {
     const plain = await fetch('/', { headers: { accept: 'text/html' } })
     const retry = await fetch('/?sdg-retry=chunk', { headers: { accept: 'text/html' } })
     const body = await retry.text()
 
     expect(retry.headers.get('cache-control')).toBe(plain.headers.get('cache-control'))
     expect(retry.headers.get('content-type')).toBe(plain.headers.get('content-type'))
-    expect(Number(retry.headers.get('content-length'))).toBe(Buffer.byteLength(body))
+    /* Nitro v3 отдаёт документ потоком, без Content-Length: полноту тела держит закрывающий тег. Неверный
+       Content-Length, будь он, обрезал бы тело или оборвал чтение. */
+    expect(body.trimEnd().endsWith('</html>')).toBe(true)
   })
 })

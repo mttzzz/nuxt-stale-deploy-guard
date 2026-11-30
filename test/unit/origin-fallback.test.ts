@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { isHtmlResponse, resolveOriginRewrite, rewriteHtmlToOrigin } from '../../src/runtime/origin-fallback'
+import { resolveOriginRewrite, rewriteHtmlToOrigin } from '../../src/runtime/origin-fallback'
 
 /*
  * Правило второго пути «через origin» (origin-fallback.ts): что и на что переписывается в HTML документа-повтора.
- * Хук Nitro, который его применяет (маркер в запросе, тип ответа, runtime-конфиг), — nitro-plugin.test.ts; настоящий
+ * Хук рендерера Nuxt, который его применяет (маркер в запросе, runtime-конфиг), — renderer-plugin.test.ts; настоящий
  * HTML настоящей сборки — e2e (origin-fallback-spa.test.ts, origin-fallback-ssr.test.ts).
  */
 
@@ -181,27 +181,5 @@ describe('rewriteHtmlToOrigin — что НЕ трогается', () => {
     const rewritten = rewriteHtmlToOrigin(`<script src="${CDN}/_nuxt/e.js"></script>`, rule!)
 
     expect(rewritten).toBe('<script src="/a$&b$1/_nuxt/e.js"></script>')
-  })
-})
-
-describe('isHtmlResponse', () => {
-  it.each([
-    ['text/html;charset=utf-8', 'content-type'],
-    ['text/html', 'content-type'],
-    ['TEXT/HTML; charset=UTF-8', 'content-type'],
-    ['text/html;charset=utf-8', 'Content-Type'],
-  ])('HTML: %s (ключ %s)', (value, key) => {
-    expect(isHtmlResponse({ [key]: value, 'x-powered-by': 'Nuxt' })).toBe(true)
-  })
-
-  it.each([
-    ['JSON', { 'content-type': 'application/json;charset=utf-8' }],
-    ['JavaScript (payload)', { 'content-type': 'text/javascript;charset=utf-8' }],
-    ['text/htmlx — другой тип', { 'content-type': 'text/htmlx' }],
-    ['заголовка нет', { 'x-powered-by': 'Nuxt' }],
-    ['значение — массив', { 'content-type': ['text/html'] }],
-    ['записи заголовков нет вовсе', undefined],
-  ])('не HTML: %s', (_name, headers) => {
-    expect(isHtmlResponse(headers)).toBe(false)
   })
 })

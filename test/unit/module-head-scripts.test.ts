@@ -105,6 +105,76 @@ describe('модуль — серверный плагин метки SSR', { ti
   })
 })
 
+/* Файл рантайма модуля без каталога и расширения (`server/plugin`) или `undefined` для чужого плагина. */
+function moduleFile(plugin: string): string | undefined {
+  if (!plugin.startsWith(MODULE_RUNTIME)) {
+    return undefined
+  }
+  return plugin.slice(MODULE_RUNTIME.length).replace(/\.[cm]?[jt]s$/u, '')
+}
+
+/* Серверные регистрации, которые setup модуля оставил в опциях Nuxt: плагины Nitro и плагины рендерера — только его
+   файлы (`src/runtime/…`), без регистраций самого Nuxt и других модулей. */
+async function serverRegistrations(options: { dev: boolean }) {
+  const nuxt = await loadNuxt({
+    cwd: FIXTURE,
+    dev: options.dev,
+    overrides: { devtools: { enabled: false }, telemetry: false },
+  })
+  try {
+    const { _serverPlugins: serverPlugins, _rendererPlugins: rendererPlugins } = nuxt.options
+    return {
+      nitro: serverPlugins.flatMap(({ plugin, compatibility }) => {
+        const file = moduleFile(plugin)
+        return file === undefined ? [] : [{ file, compatibility }]
+      }),
+      renderer: rendererPlugins.flatMap(({ plugin }) => {
+        const file = moduleFile(plugin)
+        return file === undefined ? [] : [{ file }]
+      }),
+    }
+  } finally {
+    await nuxt.close()
+  }
+}
+
+describe('модуль — серверная часть: Nitro v3 и рендерер Nuxt', { timeout: 60_000 }, () => {
+  it.each([
+    ['прод', false],
+    ['dev', true],
+  ])(
+    '%s: заголовки — плагин Nitro варианта nitro3, второй путь — плагин рендерера (портативный файл)',
+    async (_mode, dev) => {
+      expect(await serverRegistrations({ dev })).toEqual({
+        nitro: [{ file: 'server/plugin', compatibility: 'nitro3' }],
+        renderer: [{ file: 'server/renderer' }],
+      })
+    },
+  )
+
+  it('хост на Nitro v2 (nitropack): setup падает и объясняет, что делать, а не молча остаётся без заголовков', async () => {
+    await expect(
+      loadNuxt({ cwd: FIXTURE, overrides: { devtools: { enabled: false }, telemetry: false, _nitroMajor: 2 } }),
+    ).rejects.toThrow(/только на Nitro v3.*`nitro`.*0\.10\.x/u)
+  })
+
+  it('Cache-Control не лежит в routeRules: Nitro v3 применяет правило headers после ручки и затёрло бы её заголовок', async () => {
+    const nuxt = await loadNuxt({
+      cwd: FIXTURE,
+      overrides: {
+        devtools: { enabled: false },
+        telemetry: false,
+        routeRules: { '/api/own': { headers: { 'x-own': '1' } } },
+      },
+    })
+    try {
+      expect(nuxt.options.routeRules).toEqual({ '/api/own': { headers: { 'x-own': '1' } } })
+    } finally {
+      await nuxt.close()
+    }
+  })
+})
+
 describe('модуль — опции проекта в inline-скриптах', { timeout: 60_000 }, () => {
   it('палитра и тексты проекта доезжают до экрана «страница не загрузилась»', async () => {
     const script = await scriptText({

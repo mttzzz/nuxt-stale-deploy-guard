@@ -1,7 +1,7 @@
 {
   "name": "@mttzzz/nuxt-stale-deploy-guard",
-  "version": "0.10.0",
-  "description": "Nuxt 4 module: Cache-Control headers + verify-before-reload chunk guard for SPA deploys",
+  "version": "1.0.0",
+  "description": "Nuxt module (Nuxt 4.7+, Nitro v3 only): Cache-Control headers + verify-before-reload chunk guard for SPA deploys",
   "license": "MIT",
   "repository": "github:mttzzz/nuxt-stale-deploy-guard",
   "workspaces": [
@@ -45,20 +45,20 @@
     "test:types": "vue-tsc --noEmit && cd playground && vue-tsc --noEmit"
   },
   "dependencies": {
-    "@nuxt/kit": "^4.4.2",
-    "defu": "^6.1.4",
-    "h3": "^1.15.0"
+    "@nuxt/kit": "^4.7.0",
+    "defu": "^6.1.4"
   },
   "devDependencies": {
     "@nuxt/devtools": "^3.4.4",
     "@nuxt/module-builder": "^1.0.2",
-    "@nuxt/schema": "^4.4.2",
+    "@nuxt/schema": "^4.7.0",
     "@nuxt/test-utils": "^4.4.0",
     "@types/node": "latest",
     "acorn": "^8.19.0",
     "changelogen": "^0.6.2",
     "happy-dom": "^21.0.4",
-    "nuxt": "^4.6.4",
+    "nitro": "3.0.261103-rc",
+    "nuxt": "^4.7.0",
     "oxfmt": "^0.49.0",
     "oxlint": "^1.64.0",
     "oxlint-tsgolint": "^0.23.0",
@@ -68,6 +68,6 @@
     "vue-tsc": "^3.3.14"
   },
   "peerDependencies": {
-    "nuxt": "^4.0.0"
+    "nuxt": ">=4.7.0"
   }
 }

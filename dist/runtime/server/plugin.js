@@ -1,44 +1,46 @@
-import { getHeader, getRequestURL, setHeader } from "h3";
-import { defineNitroPlugin, useRuntimeConfig } from "nitropack/runtime";
-import { isHtmlResponse, resolveOriginRewrite, rewriteHtmlToOrigin } from "../origin-fallback.js";
-import { hasRetryMarker } from "../retry-marker.js";
-const NO_STORE_HTML = "no-cache, no-store, must-revalidate";
-function applyHeaders(event) {
-  const config = useRuntimeConfig(event);
-  const opts = config.public.staleDeployGuard;
-  const buildId = typeof config.app.buildId === "string" ? config.app.buildId : "";
-  if (buildId) {
-    setHeader(event, opts.buildIdHeader, buildId);
+import { definePlugin } from "nitro";
+import { getRequestHeader, getRequestURL, useRuntimeConfig } from "nuxt/server";
+import { createCachePolicy, resolveCacheControl } from "../cache-policy.js";
+let compiled;
+function policyOf(options) {
+  if (compiled?.options !== options) {
+    compiled = { options, policy: createCachePolicy(options) };
   }
-  const { pathname } = getRequestURL(event);
-  const accept = getHeader(event, "accept") ?? "";
-  if (pathname === opts.serviceWorkerPath || accept.includes("text/html")) {
-    setHeader(event, "Cache-Control", NO_STORE_HTML);
-  }
-  if (pathname === opts.serviceWorkerPath) {
-    setHeader(event, "Service-Worker-Allowed", "/");
+  return compiled.policy;
+}
+function setHeader(headers, name, value) {
+  try {
+    headers.set(name, value);
+  } catch {
   }
 }
-function rewriteRetryDocument(response, event) {
-  if (!hasRetryMarker(getRequestURL(event).search)) {
-    return;
-  }
-  if (typeof response.body !== "string" || !isHtmlResponse(response.headers)) {
-    return;
-  }
-  const rule = resolveOriginRewrite(useRuntimeConfig(event).app);
-  if (rule) {
-    response.body = rewriteHtmlToOrigin(response.body, rule);
-  }
-}
-export default defineNitroPlugin((nitroApp) => {
+export default definePlugin((nitroApp) => {
   nitroApp.hooks.hook("request", (event) => {
-    applyHeaders(event);
+    const config = useRuntimeConfig();
+    const buildId = typeof config.app.buildId === "string" ? config.app.buildId : "";
+    if (!buildId) {
+      return;
+    }
+    const { buildIdHeader } = config.public.staleDeployGuard;
+    const { res } = event;
+    res.headers.set(buildIdHeader, buildId);
+    res.errHeaders?.set(buildIdHeader, buildId);
   });
-  nitroApp.hooks.hook("beforeResponse", (event) => {
-    applyHeaders(event);
-  });
-  nitroApp.hooks.hook("render:response", (response, { event }) => {
-    rewriteRetryDocument(response, event);
+  nitroApp.hooks.hook("response", (response, event) => {
+    const options = useRuntimeConfig().public.staleDeployGuard;
+    const { pathname } = getRequestURL(event);
+    const { headers } = response;
+    if (pathname === options.serviceWorkerPath) {
+      setHeader(headers, "Service-Worker-Allowed", "/");
+    }
+    const cacheControl = resolveCacheControl({
+      kind: policyOf(options)(pathname),
+      status: response.status,
+      hasCacheControl: headers.has("cache-control"),
+      acceptsHtml: (getRequestHeader(event, "accept") ?? "").includes("text/html")
+    });
+    if (cacheControl !== void 0) {
+      setHeader(headers, "Cache-Control", cacheControl);
+    }
   });
 });

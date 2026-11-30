@@ -1,6 +1,6 @@
 # @mttzzz/nuxt-stale-deploy-guard
 
-Nuxt 4 module: Cache-Control headers + verify-before-reload chunk guard for SPA deploys.
+Nuxt module (Nuxt 4.7+, Nitro v3 only): Cache-Control headers + verify-before-reload chunk guard for SPA deploys.
 
 Решает проблему: SPA (`ssr: false`) после деплоя iOS Safari эвристически кеширует
 HTML, который ссылается на удалённые `/_nuxt/<hash>.js` чанки → 404 → белый экран.
@@ -12,6 +12,34 @@ bun add github:mttzzz/nuxt-stale-deploy-guard#main
 ```
 
 Пакет ставится с GitHub, `dist/` лежит в git. В `bun.lock` фиксируется коммит; `bun update @mttzzz/nuxt-stale-deploy-guard` берёт новую `main`. Релизы помечены тегами `vX.Y.Z`.
+
+### Требования (с 1.0.0)
+
+Версия 1.x работает только на **Nitro v3**: Nuxt ≥ 4.7 с `nitro` в `dependencies` проекта (или Nuxt 5, где Nitro v3 — штатный
+сервер). Nuxt выбирает сервер по `package.json` проекта: `nitro` — Nitro v3, `nitropack` — Nitro v2. На хосте с Nitro v2
+`setup` модуля бросает ошибку с этим объяснением — модуль не остаётся молча без заголовков и второго пути. На Nuxt < 4.7
+модуль отключает сам Nuxt с предупреждением о несовместимости (ошибкой оно становится с
+`experimental.enforceModuleCompatibility: true`). Для Nitro v2 оставайтесь на 0.10.x
+(`github:mttzzz/nuxt-stale-deploy-guard#v0.10.0`).
+
+Серверная часть нативная: слой совместимости с Nitro v2 (`nitroLegacy`) модулю не нужен, `h3` v1 и `nitropack` он не
+импортирует. Заголовки ставит плагин Nitro (`nitro`), второй путь — плагин рендерера Nuxt (`nuxt/server`); в
+`meta.compatibility` заявлено `nuxt: '>=4.7.0'` и `server: 'nitro3'`.
+
+### Миграция с 0.x
+
+От проекта, который переходит на Nitro v3, модуль не требует ничего, кроме новой версии: опции, `routeRules`, клиентская
+часть, события и маркер `sdg-retry` прежние. Внутри поменялось:
+
+- заголовки ставит плагин Nitro v3: `x-app-build-id` — хук `request`, `Cache-Control` по умолчанию — хук `response`; в 0.x
+  это были хуки `request` и `beforeResponse` Nitro v2 и ключи `headers` в `routeRules`, которые модуль добавлял сам;
+- **`Cache-Control` — значение по умолчанию, а не `routeRules`.** Модуль больше не добавляет в `routeRules` ничего: Nitro v3
+  применяет правило `headers` после ручки и оно перекрыло бы заголовок ручки (файлы, образцы голосов, `/metrics`).
+  Ручка со своим `Cache-Control` теперь его сохраняет, как на Nitro v2 (причины и правила — «Cache-Control и
+  build-id»);
+- второй путь «через origin» живёт в плагине рендерера Nuxt (`addRendererPlugin`, хук `render:document`), а не в хуке
+  Nitro v2 `render:response`; поведение то же (см. «Второй путь»);
+- из `dependencies` ушёл `h3`, `@nuxt/kit` — `^4.7.0`, `peerDependencies.nuxt` — `>=4.7.0`.
 
 ## Использование
 
@@ -57,12 +85,14 @@ event-shape, имеющим `breadcrumbs`.
 
 ## Что делает
 
-- Ставит `Cache-Control` headers через `routeRules`:
+- Ставит `Cache-Control` по умолчанию серверным плагином (не через `routeRules`: см. «Cache-Control и build-id»), только
+  ответу без своего заголовка и не ошибке (≥ 400):
   - `/**` → `no-cache, must-revalidate`
   - `/_nuxt/**` → `public, max-age=31536000, immutable`
   - `/api/**` → `no-store`
-  - `/service-worker.js` → `no-cache, no-store, must-revalidate`
-- Эмитит `x-app-build-id` header на каждый response (Nitro plugin).
+  - `/service-worker.js` → `no-cache, no-store, must-revalidate` и `Service-Worker-Allowed: /`
+  - запрос с `Accept: text/html` (навигация браузера) → `no-cache, no-store, must-revalidate` поверх всего
+- Эмитит `x-app-build-id` header на каждый response — рендерера, API, статики и ошибок (плагин Nitro v3, хук `request`).
 - Сбой чанка/entry ДО `app:mounted` (первая загрузка страницы) ведёт inline-скрипт из head, без HEAD-проб:
   один автоповтор страницы с маркером `sdg-retry` в URL, а если и он не помог — экран «Страница не загрузилась»
   с кнопкой и событие `retry-failed` (см. «Мёртвая первая загрузка» ниже). Автоповтор один на цепочку сбоя: если
@@ -84,7 +114,7 @@ event-shape, имеющим `breadcrumbs`.
 - Сбой ЗАГРУЗКИ чанка отличает от ошибки ИСПОЛНЕНИЯ загруженного модуля: `vite:preloadError` и `app:chunkError`
   guard обрабатывает только по `isStaleChunkError(payload)` (с 0.10.0), а TypeError из тела чанка (Safari 17.5, shiki)
   не гасит и не пробует лечить перезагрузкой — настоящая ошибка идёт в Vue и Sentry (см. «Ошибки исполнения модуля»).
-- Второй путь «через origin» (с 0.10.0): серверный плагин на документ с маркером `sdg-retry` при заданном
+- Второй путь «через origin» (с 0.10.0): плагин рендерера Nuxt на документ с маркером `sdg-retry` при заданном
   runtime `app.cdnURL` отдаёт страницу с ассетами сборки с собственного origin, а не с CDN — для клиента, до которого
   путь к CDN не работает (см. «Второй путь: документ, переживший сбой CDN»). Опций нет.
 - Ошибку загрузки чанка guard глотает (`preventDefault`), поэтому каждый исход «перезагрузки не будет» —
@@ -311,9 +341,10 @@ kubernetes.container_name:=envoy "x-envoy-origin-path":~"sdg-retry=" | extract_r
 работает. 25.11.2026 клиента 11 минут не пускало в приложение: каждая попытка восстановления — автоповтор страницы,
 кнопка «Обновить», reload упавшего перехода — получала тот же HTML с теми же адресами на CDN и падала так же.
 
-С 0.10.0 повтор идёт ДРУГИМ путём. Серверный плагин модуля на запрос HTML-документа с маркером `sdg-retry` в query
-(любое значение) при непустом runtime `app.cdnURL` отвечает страницей, где ассеты сборки лежат на собственном origin.
-Включается сам, опций нет. Без `app.cdnURL`, без маркера и для не-HTML ответа ответ остаётся прежним байт в байт.
+С 0.10.0 повтор идёт ДРУГИМ путём. Плагин рендерера Nuxt, который подключает модуль (хук `render:document`), на запрос
+HTML-документа с маркером `sdg-retry` в query (любое значение) при непустом runtime `app.cdnURL` отвечает страницей, где
+ассеты сборки лежат на собственном origin. Включается сам, опций нет. Без `app.cdnURL`, без маркера и для не-HTML ответа
+ответ остаётся прежним байт в байт.
 
 **Что делает сервер.** В готовом HTML переписываются ровно две вещи:
 
@@ -363,10 +394,11 @@ kubernetes.container_name:=envoy "x-envoy-origin-path":~"sdg-retry=" | extract_r
 
 Ограничения:
 
-- Хук видит документ, который рендерер Nuxt собирает на каждый запрос: SPA-оболочку (`ssr: false`) и SSR-страницу.
-  Предрендеренный HTML (`nuxt generate`, `routeRules.prerender`) отдаёт статика, до рендерера он не доходит; потоковый
-  SSR (`routeRules.streaming`, Nuxt 4.5+) отдаёт тело потоком, а не строкой, — такой документ не переписывается и идёт
-  прежним путём.
+- Хук `render:document` видит документ, который рендерер Nuxt собирает на каждый запрос: SPA-оболочку (`ssr: false` —
+  глобальный и через `routeRules`), SSR-страницу и страницы ошибок. Предрендеренный HTML (`nuxt generate`,
+  `routeRules.prerender`) отдаёт статика, до рендерера он не доходит; потоковый SSR (`routeRules.streaming`, Nuxt 4.5+)
+  идёт хуками `render:html` и `render:html:chunk`, а `render:document` не зовётся, — такой документ не переписывается и
+  идёт прежним путём.
 - HTTP-заголовок `Link` и Early Hints (`103`) с preload-подсказками несут адреса CDN и не переписываются. Это подсказки:
   их сбой страницу не ломает.
 - Адреса payload'а (`_payload.json` при `payloadExtraction`: `routeRules.isr`/`cache` и prerender) строятся от
@@ -375,13 +407,14 @@ kubernetes.container_name:=envoy "x-envoy-origin-path":~"sdg-retry=" | extract_r
   кеш — настройка самого проекта.
 - Маркер — часть контракта модуля (`sdg-retry`, любое значение): чужой параметр с таким именем включит второй путь.
 
-Почему хук `render:response`, а не `render:html` или `beforeResponse` — шапка `src/runtime/server/plugin.ts`: рендерер
-Nuxt проводит каждый документ через `defineRenderHandler` Nitro (по исходникам `@nuxt/nitro-server` 4.2.2, 4.4.2, 4.5.2 и
-`nuxt` 4.6.4), там тело — готовая строка с `<head>`, import map и inline-конфигом, а адрес entry в import map рендерер
-кеширует на процесс, так что подменить его до рендера на один запрос нельзя. Правила переписывания —
-`src/runtime/origin-fallback.ts`. Проверено e2e на прод-сборках Nuxt 4.6.4: SPA-оболочка и SSR-документ (адрес CDN с путём и
-хвостовым слэшем), а в настоящем Chromium — CDN лежит с первой загрузки, CDN падает на смонтированной странице, сбой
-стиля, ошибка исполнения модуля.
+Почему хук `render:document`, а не `render:html` — шапка `src/runtime/server/renderer.ts`: он получает готовый документ
+одной строкой (после всех `render:html`, в том числе чужих) с `<head>`, import map и inline-конфигом, а адрес entry в
+import map рендерер кеширует на всё время своей жизни, так что подменить его до рендера на один запрос нельзя. Хука
+`render:response`, на котором стоял модуль до 1.0.0, в Nitro v3 нет: его эмулирует лишь слой совместимости
+`nitroLegacy`, а модуль на нём не держится. Правила переписывания — `src/runtime/origin-fallback.ts`. Проверено e2e на
+прод-сборках Nuxt 4.7.0 + Nitro 3.0.261103-rc: SPA-оболочка (глобальный `ssr: false` и `routeRules.ssr: false`) и
+SSR-документ (адрес CDN с путём и хвостовым слэшем), а в настоящем Chromium — CDN лежит с первой загрузки, CDN падает на
+смонтированной странице, сбой стиля, ошибка исполнения модуля.
 
 ## Ошибки исполнения модуля: guard их не трогает
 
@@ -421,10 +454,10 @@ guard (у его reload нет маркера `sdg-retry`); на страниц�
 снимает — он убирает только свои атрибуты, и после гидрации она остаётся в DOM). Плагины Nuxt исполняются
 только там, где на сервере создаётся приложение. SPA-оболочка (`ssr: false` — глобальный или `routeRules.ssr: false`,
 запрос с заголовком `x-nuxt-no-ssr`) собирается рендерером без запуска приложения: метки в ней нет, и всё работает как
-раньше. Проверено по исходникам Nuxt (`@nuxt/nitro-server/dist/runtime/utils/renderer/build-files.mjs`, 4.4.2 и 4.5.2):
-`getRenderer` отдаёт `getSPARenderer()`, если `NUXT_NO_SSR || ssrContext.noSSR`, и только `getSSRRenderer()` вызывает
-серверный entry. Границу держат e2e-тесты на прод-сборках фикстур `default` (`ssr: false`), `ssr` и `hybrid` (одна
-сборка с маршрутами обоих видов).
+раньше. Проверено по исходникам Nuxt (`nuxt` 4.7.0: `dist/runtime/server/renderer/build-files.js`, сервер Nitro v3;
+`@nuxt/nitro-server` 4.4.2 и 4.5.2: `dist/runtime/utils/renderer/build-files.mjs`): `getRenderer` отдаёт `getSPARenderer()`,
+если `NUXT_NO_SSR || ssrContext.noSSR`, и только `getSSRRenderer()` вызывает серверный entry. Границу держат e2e-тесты
+на прод-сборках фикстур `default` (`ssr: false`), `ssr` и `hybrid` (одна сборка с маршрутами обоих видов).
 
 **Что меняется на документе с меткой:**
 
@@ -673,8 +706,9 @@ window.dispatchEvent(new CustomEvent('app:load-timeout', { detail }))
 **≥ 0.8.0** ставится парой с **nuxt-sentry ≥ 0.13.0**: он раскладывает отчёты по стадиям — отдельная issue на `network`
 (для неё ещё и по хосту первого зависшего ресурса) и на `boot`, а поля `detail` доезжают тегами `load.*` и контекстом
 `load`. nuxt-sentry 0.12.x понимает событие, но стадий не знает: все отчёты ложатся в одну issue. Отчётов с SDK-пути
-нет — дубля не получается. Версия 0.9.0 формат события не меняет: отличие только в том, когда оно приходит (на
-SSR-документе — реже, см. «SSR-документы»), поэтому пара остаётся прежней.
+нет — дубля не получается. Версии 0.9.0 и 1.0.0 формат события не меняют (0.9.0 — только когда оно приходит: на
+SSR-документе реже, см. «SSR-документы»; 1.0.0 — только серверная часть), поэтому пара остаётся прежней по содержанию:
+nuxt-sentry ≥ 0.13.0, а на проекте с Nitro v3 — линейка 1.x nuxt-sentry.
 
 ## Опции
 
@@ -692,7 +726,49 @@ SSR-документе — реже, см. «SSR-документы»), поэт
 | `texts`             | русские тексты ai.pushka.biz        | тексты экранов                                      |
 | `loadTimeoutMs`     | `45_000`                            | watchdog «не загрузилось» (видимое время), 0 = выкл |
 
-User-defined `routeRules` имеют приоритет над дефолтами модуля (через `defu(user, ours)`).
+## Cache-Control и build-id: серверный плагин, а не `routeRules`
+
+Модуль ставит заголовки ответа сам, серверным плагином Nitro v3, и `routeRules` проекта не трогает. До 1.0.0 он добавлял в
+`routeRules` ключи `headers` на `htmlPaths`, `immutablePaths`, `apiPaths` и service worker.
+
+**Почему не `routeRules`.** Nitro v3 применяет правило `headers` ПОСЛЕ ручки, и заголовок правила заменяет одноимённый
+заголовок ответа, в том числе у `Response`, которую вернула ручка (h3 v2 сливает `event.res.headers` поверх ответа; Nuxt:
+[Route Rules: `headers` Apply After the Handler](https://nuxt.com/docs/5.x/getting-started/upgrade#route-rules-headers-apply-after-the-handler)).
+На Nitro v2 то же правило ложилось ДО ручки, и ручка могла его переопределить. Правило `/api/**` → `no-store` затёрло бы
+`Cache-Control: private, max-age=…` у ручки, которая отдаёт файл или образец голоса, а `/**` → `no-cache, must-revalidate`
+— `no-store` у ручки метрик.
+
+**Что делает плагин.** `Cache-Control` ставится ПО УМОЛЧАНИЮ, в хуке `response`, когда ответ уже собран:
+
+| Путь (опция)                   | Значение по умолчанию                                                       |
+| ------------------------------ | --------------------------------------------------------------------------- |
+| `htmlPaths` (`/**`)            | `no-cache, must-revalidate`                                                 |
+| `immutablePaths` (`/_nuxt/**`) | `public, max-age=31536000, immutable`                                       |
+| `apiPaths` (`/api/**`)         | `no-store`                                                                  |
+| `serviceWorkerPath`            | `no-cache, no-store, must-revalidate`; `Service-Worker-Allowed: /` — всегда |
+
+- **Только если у ответа ещё нет `Cache-Control`.** Заголовок ручки (через `event.res.headers`, своей `Response` или
+  ответом чужого сервера из `fetch()`) и `routeRules` проекта с `headers: { 'cache-control': … }` главнее модуля, как на
+  Nitro v2.
+- **Не ошибкам (≥ 400).** Их `Cache-Control` решают Nitro и Nuxt; `immutable` на 404 несуществующего чанка закрепил бы
+  отсутствие файла на год. Для 304 значение ставится: это тот же ресурс.
+- **Исключение — навигация браузера.** Запрос с `Accept: text/html` получает `no-cache, no-store, must-revalidate` при любом
+  статусе и ПОВЕРХ заголовка ручки (как в 0.x): HTML защищён от эвристического кеша Safari, а документ второго пути с
+  маркером `sdg-retry` не оседает в кеше как страница без маркера. Ручку, которую открывают переходом по ссылке
+  (скачивание файла), это тоже касается.
+- **Какой путь — по шаблонам опций.** Литеральный путь; `**` — любое число сегментов (`/api/**` совпадает и с `/api`);
+  `*` или `:name` — ровно один сегмент, `*` внутри сегмента (`/files/*.js`) — любые символы, кроме `/`. Побеждает самый
+  конкретный шаблон, как у `routeRules` (`/api/**` и `/_nuxt/**` сильнее `/**`, литерал сильнее шаблона); при равной
+  конкретности — опция, перечисленная позже: `htmlPaths` < `immutablePaths` < `apiPaths` < `serviceWorkerPath`. Правила —
+  `src/runtime/cache-policy.ts`.
+
+**`x-app-build-id`** стоит на каждом ответе — рендерера, API, статики и ошибок. Его кладёт хук `request` в
+`event.res.headers` и `event.res.errHeaders`: h3 v2 сливает их в ответ любой ручки и при этом пересобирает `Response`
+ручки в изменяемый. Без этого заголовки у `Response` из `fetch()` и `Response.redirect()` (неизменяемые) поставить было
+бы нельзя; запись в неизменяемый ответ в любом случае не бросает, он уходит без заголовков модуля.
+
+Правила `routeRules` проекта с `headers`, которые Nitro v3 применяет после ручки, перекрывают заголовок ручки и без
+модуля. Это поведение Nitro, а не модуля: если на путь ручки есть такое правило с `cache-control`, побеждает правило.
 
 ## Разработка
 
@@ -702,7 +778,15 @@ bun run dev:prepare    # генерит .nuxt/ и dist stub
 bun run dev            # playground на localhost:3000
 bun run test           # unit (vitest + happy-dom) и e2e (сборка фикстур Nuxt; второй путь — в настоящем Chromium)
 bun run prepack        # билд dist/ через @nuxt/module-builder; dist/ коммитится вместе с правкой src/ (CI сверяет)
+bun run test:types     # vue-tsc: модуль и playground
+bun run lint
 ```
+
+Сервер playground и фикстур — Nitro v3: `nitro` (точная версия, RC выходят с датой в патче) лежит в `devDependencies`
+корня (его видят фикстуры без своего `package.json`) и в `dependencies` playground, а `nitroLegacy: false` в их
+`nuxt.config.ts` проверяет, что модуль не опирается на слой совместимости с Nitro v2. Обработчики фикстур импортируют
+`defineEventHandler` из `nuxt/server`. Unit-тесты серверных плагинов берут настоящий `nuxt/server`: заглушены только
+`nitro` и виртуальные модули конфига (`vitest.config.ts`).
 
 Браузерные e2e (`test/e2e/origin-fallback-spa.test.ts`) идут через Playwright (`playwright-core` 1.65.1 → Chromium 159). Браузер
 ставится один раз: `bunx playwright-core install chromium` (в CI — шаг workflow; в lane Chromium уже лежит в
