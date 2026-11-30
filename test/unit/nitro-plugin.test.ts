@@ -1,158 +1,146 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import plugin from '../../src/runtime/server/plugin'
-import { nitroStub } from './stubs/nitropack-runtime'
+import { runtimeConfigStub } from './stubs/server-runtime-config'
 
 /*
- * Серверный плагин Nitro (`server/plugin.ts`): хук `render:response` отдаёт документ с маркером повтора вторым путём —
- * с ассетами с собственного origin (правила переписывания — origin-fallback.test.ts, настоящий сервер — e2e). Здесь —
- * проводка хука: когда он применяется и когда ответ остаётся прежним (тот же объект и та же строка). Nitro заменён
- * заглушкой `nitropack/runtime` (vitest.config.ts); событие — минимум, который читает h3 (`getRequestURL`).
+ * Плагин Nitro v3 (`server/plugin.ts`): хук `response` ставит заголовки на готовый ответ — `x-app-build-id` на каждый и
+ * no-store на HTML и service worker. Здесь — проводка хука; настоящий сервер и порядок с `routeRules` — e2e
+ * (cache-headers.test.ts, custom-paths.test.ts, user-override.test.ts). Nitro заменён заглушкой `nitro`, runtime-конфиг —
+ * заглушкой источника конфига `nuxt/server` (vitest.config.ts); хелперы `nuxt/server` (`getRequestURL`,
+ * `getRequestHeader`) настоящие, событие — минимум, который они читают: `req`.
  */
 
-const CDN = 'http://cdn.test'
-const DOCUMENT = [
-  `<!DOCTYPE html><html><head><script type="importmap">{"imports":{"#entry":"${CDN}/_nuxt/entry.js"}}</script>`,
-  `<link rel="stylesheet" href="${CDN}/_nuxt/entry.css"><script type="module" src="${CDN}/_nuxt/entry.js"></script></head>`,
-  `<body><img src="${CDN}/uploads/a.png"><script>window.__NUXT__={};window.__NUXT__.config={public:{},app:{baseURL:"/",`,
-  `buildAssetsDir:"/_nuxt/",cdnURL:"${CDN}"}}</script></body></html>`,
-].join('')
-const REWRITTEN = [
-  `<!DOCTYPE html><html><head><script type="importmap">{"imports":{"#entry":"/_nuxt/entry.js"}}</script>`,
-  `<link rel="stylesheet" href="/_nuxt/entry.css"><script type="module" src="/_nuxt/entry.js"></script></head>`,
-  `<body><img src="${CDN}/uploads/a.png"><script>window.__NUXT__={};window.__NUXT__.config={public:{},app:{baseURL:"/",`,
-  `buildAssetsDir:"/_nuxt/",cdnURL:""}}</script></body></html>`,
-].join('')
+const HTML_CACHE = 'no-cache, no-store, must-revalidate'
 
-interface RenderResponse {
-  body: unknown
-  headers: Record<string, unknown>
-}
+type ResponseHook = (response: Response, event: { req: Request }) => void
 
-type RenderResponseHook = (response: RenderResponse, context: { event: unknown }) => void
-
-let renderResponse: RenderResponseHook
+const registered = new Map<string, unknown>()
+let onResponse: ResponseHook
 
 beforeAll(() => {
-  const hooks = new Map<string, unknown>()
-  /* Заглушка defineNitroPlugin отдаёт сам setup-колбэк: плагин вызываем как обычную функцию. */
+  /* Заглушка definePlugin отдаёт сам setup-колбэк: плагин вызываем как обычную функцию. */
   const setup = plugin as unknown as (nitroApp: { hooks: { hook: (name: string, handler: unknown) => void } }) => void
   setup({
     hooks: {
       hook(name, handler) {
-        hooks.set(name, handler)
+        registered.set(name, handler)
       },
     },
   })
-  const handler = hooks.get('render:response')
+  const handler = registered.get('response')
   if (typeof handler !== 'function') {
-    throw new TypeError('плагин не зарегистрировал хук render:response')
+    throw new TypeError('плагин не зарегистрировал хук response')
   }
-  renderResponse = handler as RenderResponseHook
+  onResponse = handler as ResponseHook
 })
 
 beforeEach(() => {
-  nitroStub.config.app = { baseURL: '/', buildAssetsDir: '/_nuxt/', cdnURL: CDN, buildId: 'build-a' }
+  runtimeConfigStub.config.app = { baseURL: '/', buildAssetsDir: '/_nuxt/', cdnURL: '', buildId: 'build-a' }
+  runtimeConfigStub.config.public = {
+    staleDeployGuard: { buildIdHeader: 'x-app-build-id', serviceWorkerPath: '/service-worker.js' },
+  }
 })
 
-/* Минимум события h3 для `getRequestURL`: заголовок host, путь с query. */
-function pageEvent(path: string) {
-  return { path, node: { req: { url: path, headers: { host: 'app.example.com' } }, res: {} } }
+/* Готовый ответ после хука: запрос `path` с заголовком Accept (если задан), у ответа — заголовки `headers`. */
+function respond(path: string, options: { accept?: string; headers?: Record<string, string> } = {}): Response {
+  const req = new Request(`http://app.example.com${path}`, {
+    headers: options.accept === undefined ? {} : { accept: options.accept },
+  })
+  const response = new Response('body', { headers: options.headers })
+  onResponse(response, { req })
+  return response
 }
 
-function htmlResponse(body: unknown = DOCUMENT, headers: Record<string, unknown> = {}): RenderResponse {
-  return { body, headers: { 'content-type': 'text/html;charset=utf-8', ...headers } }
-}
-
-describe('server/plugin — хук render:response: документ с маркером повтора', () => {
-  it.each([
-    ['sdg-retry=chunk', '/?sdg-retry=chunk'],
-    ['sdg-retry=entry', '/?sdg-retry=entry'],
-    ['маркер без значения', '/invite/abc?sdg-retry'],
-    ['маркер после прочих параметров', '/a?x=1&sdg-retry=chunk&y=2'],
-  ])('%s → ассеты сборки с origin, cdnURL в конфиге клиента пуст, файлы пользователей на месте', (_name, path) => {
-    const response = htmlResponse()
-
-    renderResponse(response, { event: pageEvent(path) })
-
-    expect(response.body).toBe(REWRITTEN)
-  })
-
-  it('заголовок Content-Type заглавными буквами — тоже HTML', () => {
-    const response = { body: DOCUMENT, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-
-    renderResponse(response, { event: pageEvent('/?sdg-retry=chunk') })
-
-    expect(response.body).toBe(REWRITTEN)
-  })
-
-  it('baseURL с путём: ассеты уходят на baseURL + buildAssetsDir', () => {
-    nitroStub.config.app = { baseURL: '/app/', buildAssetsDir: '/_nuxt/', cdnURL: CDN }
-    const response = htmlResponse()
-
-    renderResponse(response, { event: pageEvent('/app/?sdg-retry=chunk') })
-
-    expect(response.body).toContain('<script type="module" src="/app/_nuxt/entry.js"></script>')
-    expect(response.body).not.toContain(`${CDN}/_nuxt/`)
+describe('server/plugin — плагин регистрирует ровно один хук', () => {
+  it('response и ничего больше: второй путь живёт в плагине рендерера', () => {
+    expect([...registered.keys()]).toEqual(['response'])
   })
 })
 
-describe('server/plugin — хук render:response: ответ не меняется', () => {
-  it.each([
-    ['без маркера', '/'],
-    ['без маркера, с прочими параметрами', '/?x=1'],
-    ['текст маркера — в значении чужого параметра', '/?x=sdg-retry'],
-    ['похожий ключ — не маркер', '/?x-sdg-retry=chunk'],
-  ])('%s → тот же объект, та же строка', (_name, path) => {
-    const response = htmlResponse()
-    const before = { ...response }
+describe('server/plugin — x-app-build-id', () => {
+  it('buildId из runtime-конфига — в заголовок на любом ответе', () => {
+    expect(respond('/api/foo').headers.get('x-app-build-id')).toBe('build-a')
+    expect(respond('/_nuxt/entry.js').headers.get('x-app-build-id')).toBe('build-a')
+    expect(respond('/', { accept: 'text/html' }).headers.get('x-app-build-id')).toBe('build-a')
+  })
 
-    renderResponse(response, { event: pageEvent(path) })
+  it('имя заголовка — опция buildIdHeader; прежнего имени нет', () => {
+    runtimeConfigStub.config.public = {
+      staleDeployGuard: { buildIdHeader: 'x-foo-build', serviceWorkerPath: '/service-worker.js' },
+    }
 
-    expect(response).toEqual(before)
-    expect(response.body).toBe(DOCUMENT)
+    const { headers } = respond('/api/foo')
+
+    expect(headers.get('x-foo-build')).toBe('build-a')
+    expect(headers.has('x-app-build-id')).toBe(false)
+  })
+
+  it('заголовок обработчика с тем же именем перекрывается значением сборки', () => {
+    expect(respond('/api/foo', { headers: { 'x-app-build-id': 'forged' } }).headers.get('x-app-build-id')).toBe(
+      'build-a',
+    )
   })
 
   it.each([
-    ['cdnURL пуст', ''],
-    ['cdnURL не задан', undefined],
-  ])('маркер есть, но %s → ответ прежний', (_name, cdnURL) => {
-    nitroStub.config.app = { baseURL: '/', buildAssetsDir: '/_nuxt/', cdnURL }
-    const response = htmlResponse()
+    ['пустой buildId', ''],
+    ['buildId — не строка', 42],
+    ['buildId не задан', undefined],
+  ])('%s → заголовка нет', (_name, buildId) => {
+    runtimeConfigStub.config.app = { baseURL: '/', buildAssetsDir: '/_nuxt/', cdnURL: '', buildId }
 
-    renderResponse(response, { event: pageEvent('/?sdg-retry=chunk') })
+    expect(respond('/api/foo').headers.has('x-app-build-id')).toBe(false)
+  })
+})
 
-    expect(response.body).toBe(DOCUMENT)
+describe('server/plugin — Cache-Control на HTML и service worker', () => {
+  it.each([
+    ['text/html'],
+    ['text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
+    ['application/json, text/html'],
+  ])('Accept: %s → no-store поверх заголовка обработчика', (accept) => {
+    const { headers } = respond('/some/page', { accept, headers: { 'cache-control': 'public, max-age=60' } })
+
+    expect(headers.get('cache-control')).toBe(HTML_CACHE)
   })
 
   it.each([
-    ['JSON', { 'content-type': 'application/json;charset=utf-8' }],
-    ['JavaScript (payload)', { 'content-type': 'text/javascript;charset=utf-8' }],
-    ['заголовка нет', {}],
-  ])('маркер и cdnURL есть, но ответ — не HTML (%s) → прежний', (_name, headers) => {
-    const response: RenderResponse = { body: DOCUMENT, headers }
+    ['JSON', 'application/json'],
+    ['любой тип', '*/*'],
+    ['заголовка Accept нет', undefined],
+  ])('Accept: %s, не service worker → Cache-Control обработчика не тронут', (_name, accept) => {
+    const { headers } = respond('/api/foo', { accept, headers: { 'cache-control': 'private, max-age=60' } })
 
-    renderResponse(response, { event: pageEvent('/?sdg-retry=chunk') })
-
-    expect(response.body).toBe(DOCUMENT)
+    expect(headers.get('cache-control')).toBe('private, max-age=60')
   })
 
-  it('потоковый SSR (тело — поток, а не строка) → прежний: переписать нечего', () => {
-    const stream = new ReadableStream<string>()
-    const response = htmlResponse(stream)
+  it('service worker: no-store и Service-Worker-Allowed при любом Accept, query на путь не влияет', () => {
+    for (const path of ['/service-worker.js', '/service-worker.js?v=2']) {
+      const { headers } = respond(path, { accept: '*/*' })
 
-    renderResponse(response, { event: pageEvent('/?sdg-retry=chunk') })
-
-    expect(response.body).toBe(stream)
+      expect(headers.get('cache-control')).toBe(HTML_CACHE)
+      expect(headers.get('service-worker-allowed')).toBe('/')
+    }
   })
 
-  it('ответ без тела (редирект и т.п.) → прежний, без ошибок', () => {
-    const response: RenderResponse = { body: undefined, headers: { 'content-type': 'text/html;charset=utf-8' } }
-    const call = vi.fn(() => {
-      renderResponse(response, { event: pageEvent('/?sdg-retry=chunk') })
-    })
+  it('serviceWorkerPath — опция: действует свой путь, прежний обычный', () => {
+    runtimeConfigStub.config.public = {
+      staleDeployGuard: { buildIdHeader: 'x-app-build-id', serviceWorkerPath: '/sw.js' },
+    }
 
-    expect(call).not.toThrow()
-    expect(response.body).toBeUndefined()
+    const custom = respond('/sw.js')
+    const stock = respond('/service-worker.js')
+
+    expect(custom.headers.get('cache-control')).toBe(HTML_CACHE)
+    expect(custom.headers.get('service-worker-allowed')).toBe('/')
+    expect(stock.headers.has('cache-control')).toBe(false)
+    expect(stock.headers.has('service-worker-allowed')).toBe(false)
+  })
+
+  it('прочие ответы без Accept: text/html не получают ни no-store, ни Service-Worker-Allowed', () => {
+    const { headers } = respond('/_nuxt/entry.js', { accept: '*/*' })
+
+    expect(headers.has('cache-control')).toBe(false)
+    expect(headers.has('service-worker-allowed')).toBe(false)
   })
 })

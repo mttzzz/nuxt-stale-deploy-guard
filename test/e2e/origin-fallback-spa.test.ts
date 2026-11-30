@@ -102,7 +102,7 @@ describe('HTML документа: маркер sdg-retry при заданно�
     expect(retry).toBe(plain.replaceAll(CDN_ASSETS, '/_nuxt/').replace(CDN_CONFIG_FIELD, 'cdnURL:""'))
   })
 
-  it('заголовки ответа сохранены, Content-Length — длина переписанного тела', async () => {
+  it('заголовки ответа сохранены, переписанный документ приходит целиком', async () => {
     const plain = await fetch('/', { headers: { accept: 'text/html' } })
     const retry = await fetch('/?sdg-retry=chunk', { headers: { accept: 'text/html' } })
     const body = await retry.text()
@@ -111,7 +111,9 @@ describe('HTML документа: маркер sdg-retry при заданно�
     expect(retry.headers.get('cache-control')).toMatch(/no-store/u)
     expect(retry.headers.get('content-type')).toBe(plain.headers.get('content-type'))
     expect(retry.headers.get('x-app-build-id')).toBe(plain.headers.get('x-app-build-id'))
-    expect(Number(retry.headers.get('content-length'))).toBe(Buffer.byteLength(body))
+    /* Nitro v3 отдаёт документ потоком, без Content-Length: полноту тела держит закрывающий тег. Неверный
+       Content-Length, будь он, обрезал бы тело или оборвал чтение. */
+    expect(body.trimEnd().endsWith('</html>')).toBe(true)
   })
 
   it('статический JS-чанк с маркером отдаётся как есть: хук видит только документы рендерера', async () => {

@@ -1,6 +1,7 @@
 /*
  * Второй путь — документ, переживший сбой CDN (Sentry AI-PUSHKA-BIZ-8Q, 9P). Чистые правила переписывания HTML для
- * серверного плагина (`server/plugin.ts`): без Nitro, h3 и рантайма Nuxt, чтобы проверять их без сервера.
+ * плагина рендерера Nuxt (`server/renderer.ts`, хук `render:document`): без Nitro и рантайма Nuxt, чтобы проверять их
+ * без сервера.
  *
  * Зачем. Приложение отдаёт ассеты сборки (`/_nuxt/`) с CDN (runtime `app.cdnURL`), а HTML и API — со своего origin.
  * У части клиентов путь до CDN не работает (корпоративный прокси, оператор), а до origin работает: 25.11.2026 клиента
@@ -18,10 +19,10 @@
  * Остальные адреса на тот же хост (файлы пользователей, public-файлы, `preconnect` на CDN) не трогаются. Без маркера,
  * без `cdnURL` или при совпадении адресов ответ остаётся прежним байт в байт (правило `undefined`).
  *
- * Почему правка текста, а не конфиг запроса. Рендерер Nuxt 4 берёт адреса из общего runtime-конфига (`buildAssetsURL()`
- * читает `useRuntimeConfig().app.cdnURL` без привязки к запросу) и КЕШИРУЕТ адрес entry для import map на весь процесс
- * (`entryImportMapPath`, WeakMap), а SPA-оболочка вообще собирается без запуска приложения — плагинам Nuxt её не
- * подменить. Штатного `cdnURL` на запрос нет, остаётся текст готового HTML.
+ * Почему правка текста, а не конфиг запроса. Рендерер Nuxt берёт адреса из общего runtime-конфига (`buildAssetsURL()`
+ * читает `useRuntimeConfig().app.cdnURL` без привязки к запросу) и КЕШИРУЕТ адрес entry для import map на всё время
+ * жизни рендерера (`entryPaths`, WeakMap по экземпляру рендерера), а SPA-оболочка вообще собирается без запуска
+ * приложения — плагинам приложения её не подменить. Штатного `cdnURL` на запрос нет, остаётся текст готового документа.
  *
  * Срок жизни — один документ: ни cookie, ни состояния на сервере. После `app:mounted` клиентский плагин убирает маркер
  * из адреса, но уже загруженный документ остаётся на origin до выгрузки; F5 и новая вкладка снова начинают с CDN.
@@ -91,14 +92,4 @@ export function rewriteHtmlToOrigin(html: string, rule: OriginRewrite): string {
   return html
     .replaceAll(rule.fromPrefix, () => rule.toPrefix)
     .replaceAll(cdnConfigField(rule.cdnURL), (_match, key: string) => `${key}""`)
-}
-
-/** `Content-Type` — HTML? Заголовки в `render:response` — запись из Nuxt, ключ обычно строчными, но не гарантированно. */
-export function isHtmlResponse(headers: Readonly<Record<string, unknown>> | undefined): boolean {
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    if (name.toLowerCase() === 'content-type') {
-      return typeof value === 'string' && /^text\/html\b/iu.test(value)
-    }
-  }
-  return false
 }

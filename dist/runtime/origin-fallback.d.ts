@@ -20,5 +20,3 @@ export interface AppRuntimeConfig {
 export declare function resolveOriginRewrite(app: AppRuntimeConfig): OriginRewrite | undefined;
 /** HTML документа-повтора: ассеты сборки — с origin, `app.cdnURL` в конфиге клиента — пустой. */
 export declare function rewriteHtmlToOrigin(html: string, rule: OriginRewrite): string;
-/** `Content-Type` — HTML? Заголовки в `render:response` — запись из Nuxt, ключ обычно строчными, но не гарантированно. */
-export declare function isHtmlResponse(headers: Readonly<Record<string, unknown>> | undefined): boolean;
