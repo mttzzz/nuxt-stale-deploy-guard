@@ -8,7 +8,15 @@
 export const runtimeConfigStub = {
   config: {
     app: { baseURL: '/', buildAssetsDir: '/_nuxt/', cdnURL: '', buildId: 'build-a' } as Record<string, unknown>,
-    public: { staleDeployGuard: { buildIdHeader: 'x-app-build-id', serviceWorkerPath: '/service-worker.js' } },
+    public: {
+      staleDeployGuard: {
+        buildIdHeader: 'x-app-build-id',
+        htmlPaths: ['/**'],
+        immutablePaths: ['/_nuxt/**'],
+        apiPaths: ['/api/**'],
+        serviceWorkerPath: '/service-worker.js',
+      } as Record<string, unknown>,
+    },
   },
 }
 

@@ -61,23 +61,6 @@ const module$1 = defineNuxtModule({
       texts: resolveScreenTexts(opts.texts),
       loadTimeoutMs: opts.loadTimeoutMs ?? DEFAULTS.loadTimeoutMs
     };
-    const ourRules = {};
-    for (const p of resolved.htmlPaths) {
-      ourRules[p] = { headers: { "cache-control": "no-cache, must-revalidate" } };
-    }
-    for (const p of resolved.immutablePaths) {
-      ourRules[p] = { headers: { "cache-control": "public, max-age=31536000, immutable" } };
-    }
-    for (const p of resolved.apiPaths) {
-      ourRules[p] = { headers: { "cache-control": "no-store" } };
-    }
-    ourRules[resolved.serviceWorkerPath] = {
-      headers: {
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "service-worker-allowed": "/"
-      }
-    };
-    nuxt.options.routeRules = defu(nuxt.options.routeRules, ourRules);
     nuxt.options.runtimeConfig.public.staleDeployGuard = defu(
       nuxt.options.runtimeConfig.public.staleDeployGuard,
       resolved

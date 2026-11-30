@@ -157,6 +157,22 @@ describe('модуль — серверная часть: Nitro v3 и ренде
       loadNuxt({ cwd: FIXTURE, overrides: { devtools: { enabled: false }, telemetry: false, _nitroMajor: 2 } }),
     ).rejects.toThrow(/только на Nitro v3.*`nitro`.*0\.10\.x/u)
   })
+
+  it('Cache-Control не лежит в routeRules: Nitro v3 применяет правило headers после ручки и затёрло бы её заголовок', async () => {
+    const nuxt = await loadNuxt({
+      cwd: FIXTURE,
+      overrides: {
+        devtools: { enabled: false },
+        telemetry: false,
+        routeRules: { '/api/own': { headers: { 'x-own': '1' } } },
+      },
+    })
+    try {
+      expect(nuxt.options.routeRules).toEqual({ '/api/own': { headers: { 'x-own': '1' } } })
+    } finally {
+      await nuxt.close()
+    }
+  })
 })
 
 describe('модуль — опции проекта в inline-скриптах', { timeout: 60_000 }, () => {

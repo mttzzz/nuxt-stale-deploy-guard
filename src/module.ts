@@ -94,26 +94,11 @@ export default defineNuxtModule<ModuleOptions>({
     }
 
     /*
-     * 1) routeRules: defu(user, ours) → user wins. Конкретные пути перекрывают
-     *    глобальные через стандартный nitro pattern matching.
+     * 1) `routeRules` модуль НЕ трогает: Cache-Control (`/**` → no-cache, `/_nuxt/**` → immutable, `/api/**` → no-store,
+     *    service worker → no-store) ставит серверный плагин по умолчанию, только ответу без своего заголовка. Nitro v3
+     *    применяет правило `headers` после ручки, и оно перекрыло бы `Cache-Control` ручки (файлы, образцы голосов,
+     *    `/metrics`) — см. шапку `runtime/cache-policy.ts`. Правила проекта с `headers` по-прежнему главнее модуля.
      */
-    const ourRules: Record<string, { headers: Record<string, string> }> = {}
-    for (const p of resolved.htmlPaths) {
-      ourRules[p] = { headers: { 'cache-control': 'no-cache, must-revalidate' } }
-    }
-    for (const p of resolved.immutablePaths) {
-      ourRules[p] = { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }
-    }
-    for (const p of resolved.apiPaths) {
-      ourRules[p] = { headers: { 'cache-control': 'no-store' } }
-    }
-    ourRules[resolved.serviceWorkerPath] = {
-      headers: {
-        'cache-control': 'no-cache, no-store, must-revalidate',
-        'service-worker-allowed': '/',
-      },
-    }
-    nuxt.options.routeRules = defu(nuxt.options.routeRules, ourRules)
 
     /*
      * 2) Опции в runtimeConfig.public — доступны и на сервере (server-plugin),
@@ -127,7 +112,7 @@ export default defineNuxtModule<ModuleOptions>({
     /*
      * 3) Серверная часть — всегда (cache-headers нужны и в dev для корректности), две регистрации:
      *    а) плагин Nitro v3 (`server/plugin.ts`, вариант `nitro3`) — заголовки на каждом ответе: `x-app-build-id`,
-     *       no-store на HTML и service worker;
+     *       Cache-Control по умолчанию и Service-Worker-Allowed (политика — `cache-policy.ts`);
      *    б) плагин рендерера Nuxt (`server/renderer.ts`, портативный `nuxt/server`) — второй путь «через origin»
      *       (хук `render:document`, origin-fallback.ts): HTML-документ с маркером `sdg-retry` в query при заданном
      *       runtime `app.cdnURL` получает адреса ассетов сборки на собственный origin. Опций нет: без `app.cdnURL`

@@ -31,8 +31,12 @@ bun add github:mttzzz/nuxt-stale-deploy-guard#main
 От проекта, который переходит на Nitro v3, модуль не требует ничего, кроме новой версии: опции, `routeRules`, клиентская
 часть, события и маркер `sdg-retry` прежние. Внутри поменялось:
 
-- заголовки (`x-app-build-id`, no-store на HTML и service worker) ставит плагин Nitro v3 в хуке `response`; в 0.x это
-  были хуки `request` и `beforeResponse` Nitro v2;
+- заголовки ставит плагин Nitro v3: `x-app-build-id` — хук `request`, `Cache-Control` по умолчанию — хук `response`; в 0.x
+  это были хуки `request` и `beforeResponse` Nitro v2 и ключи `headers` в `routeRules`, которые модуль добавлял сам;
+- **`Cache-Control` — значение по умолчанию, а не `routeRules`.** Модуль больше не добавляет в `routeRules` ничего: Nitro v3
+  применяет правило `headers` после ручки и оно перекрыло бы заголовок ручки (файлы, образцы голосов, `/metrics`).
+  Ручка со своим `Cache-Control` теперь его сохраняет, как на Nitro v2 (причины и правила — «Cache-Control и
+  build-id»);
 - второй путь «через origin» живёт в плагине рендерера Nuxt (`addRendererPlugin`, хук `render:document`), а не в хуке
   Nitro v2 `render:response`; поведение то же (см. «Второй путь»);
 - из `dependencies` ушёл `h3`, `@nuxt/kit` — `^4.7.0`, `peerDependencies.nuxt` — `>=4.7.0`.
@@ -81,12 +85,14 @@ event-shape, имеющим `breadcrumbs`.
 
 ## Что делает
 
-- Ставит `Cache-Control` headers через `routeRules`:
+- Ставит `Cache-Control` по умолчанию серверным плагином (не через `routeRules`: см. «Cache-Control и build-id»), только
+  ответу без своего заголовка и не ошибке (≥ 400):
   - `/**` → `no-cache, must-revalidate`
   - `/_nuxt/**` → `public, max-age=31536000, immutable`
   - `/api/**` → `no-store`
-  - `/service-worker.js` → `no-cache, no-store, must-revalidate`
-- Эмитит `x-app-build-id` header на каждый response — рендерера, API, статики и ошибок (плагин Nitro v3, хук `response`).
+  - `/service-worker.js` → `no-cache, no-store, must-revalidate` и `Service-Worker-Allowed: /`
+  - запрос с `Accept: text/html` (навигация браузера) → `no-cache, no-store, must-revalidate` поверх всего
+- Эмитит `x-app-build-id` header на каждый response — рендерера, API, статики и ошибок (плагин Nitro v3, хук `request`).
 - Сбой чанка/entry ДО `app:mounted` (первая загрузка страницы) ведёт inline-скрипт из head, без HEAD-проб:
   один автоповтор страницы с маркером `sdg-retry` в URL, а если и он не помог — экран «Страница не загрузилась»
   с кнопкой и событие `retry-failed` (см. «Мёртвая первая загрузка» ниже). Автоповтор один на цепочку сбоя: если
@@ -720,7 +726,49 @@ nuxt-sentry ≥ 0.13.0, а на проекте с Nitro v3 — линейка 1.
 | `texts`             | русские тексты ai.pushka.biz        | тексты экранов                                      |
 | `loadTimeoutMs`     | `45_000`                            | watchdog «не загрузилось» (видимое время), 0 = выкл |
 
-User-defined `routeRules` имеют приоритет над дефолтами модуля (через `defu(user, ours)`).
+## Cache-Control и build-id: серверный плагин, а не `routeRules`
+
+Модуль ставит заголовки ответа сам, серверным плагином Nitro v3, и `routeRules` проекта не трогает. До 1.0.0 он добавлял в
+`routeRules` ключи `headers` на `htmlPaths`, `immutablePaths`, `apiPaths` и service worker.
+
+**Почему не `routeRules`.** Nitro v3 применяет правило `headers` ПОСЛЕ ручки, и заголовок правила заменяет одноимённый
+заголовок ответа, в том числе у `Response`, которую вернула ручка (h3 v2 сливает `event.res.headers` поверх ответа; Nuxt:
+[Route Rules: `headers` Apply After the Handler](https://nuxt.com/docs/5.x/getting-started/upgrade#route-rules-headers-apply-after-the-handler)).
+На Nitro v2 то же правило ложилось ДО ручки, и ручка могла его переопределить. Правило `/api/**` → `no-store` затёрло бы
+`Cache-Control: private, max-age=…` у ручки, которая отдаёт файл или образец голоса, а `/**` → `no-cache, must-revalidate`
+— `no-store` у ручки метрик.
+
+**Что делает плагин.** `Cache-Control` ставится ПО УМОЛЧАНИЮ, в хуке `response`, когда ответ уже собран:
+
+| Путь (опция)                   | Значение по умолчанию                                                       |
+| ------------------------------ | --------------------------------------------------------------------------- |
+| `htmlPaths` (`/**`)            | `no-cache, must-revalidate`                                                 |
+| `immutablePaths` (`/_nuxt/**`) | `public, max-age=31536000, immutable`                                       |
+| `apiPaths` (`/api/**`)         | `no-store`                                                                  |
+| `serviceWorkerPath`            | `no-cache, no-store, must-revalidate`; `Service-Worker-Allowed: /` — всегда |
+
+- **Только если у ответа ещё нет `Cache-Control`.** Заголовок ручки (через `event.res.headers`, своей `Response` или
+  ответом чужого сервера из `fetch()`) и `routeRules` проекта с `headers: { 'cache-control': … }` главнее модуля, как на
+  Nitro v2.
+- **Не ошибкам (≥ 400).** Их `Cache-Control` решают Nitro и Nuxt; `immutable` на 404 несуществующего чанка закрепил бы
+  отсутствие файла на год. Для 304 значение ставится: это тот же ресурс.
+- **Исключение — навигация браузера.** Запрос с `Accept: text/html` получает `no-cache, no-store, must-revalidate` при любом
+  статусе и ПОВЕРХ заголовка ручки (как в 0.x): HTML защищён от эвристического кеша Safari, а документ второго пути с
+  маркером `sdg-retry` не оседает в кеше как страница без маркера. Ручку, которую открывают переходом по ссылке
+  (скачивание файла), это тоже касается.
+- **Какой путь — по шаблонам опций.** Литеральный путь; `**` — любое число сегментов (`/api/**` совпадает и с `/api`);
+  `*` или `:name` — ровно один сегмент, `*` внутри сегмента (`/files/*.js`) — любые символы, кроме `/`. Побеждает самый
+  конкретный шаблон, как у `routeRules` (`/api/**` и `/_nuxt/**` сильнее `/**`, литерал сильнее шаблона); при равной
+  конкретности — опция, перечисленная позже: `htmlPaths` < `immutablePaths` < `apiPaths` < `serviceWorkerPath`. Правила —
+  `src/runtime/cache-policy.ts`.
+
+**`x-app-build-id`** стоит на каждом ответе — рендерера, API, статики и ошибок. Его кладёт хук `request` в
+`event.res.headers` и `event.res.errHeaders`: h3 v2 сливает их в ответ любой ручки и при этом пересобирает `Response`
+ручки в изменяемый. Без этого заголовки у `Response` из `fetch()` и `Response.redirect()` (неизменяемые) поставить было
+бы нельзя; запись в неизменяемый ответ в любом случае не бросает, он уходит без заголовков модуля.
+
+Правила `routeRules` проекта с `headers`, которые Nitro v3 применяет после ручки, перекрывают заголовок ручки и без
+модуля. Это поведение Nitro, а не модуля: если на путь ручки есть такое правило с `cache-control`, побеждает правило.
 
 ## Разработка
 
