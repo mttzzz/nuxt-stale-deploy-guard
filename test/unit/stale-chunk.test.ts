@@ -14,12 +14,28 @@ describe('STALE_CHUNK_PATTERNS', () => {
     'error loading dynamically imported module',
     'Importing a module script failed.',
     "Couldn't resolve component Foo",
+    'Unable to preload CSS for https://cdn.example.com/_nuxt/styled.BrPgSp9_.css',
   ])('matches %j', (msg) => {
     expect(STALE_CHUNK_PATTERNS.some((re) => re.test(msg))).toBe(true)
   })
 
   it.each(['Cannot read properties of undefined', 'Network request failed', ''])('does not match %j', (msg) => {
     expect(STALE_CHUNK_PATTERNS.some((re) => re.test(msg))).toBe(false)
+  })
+
+  /* Ошибка ИСПОЛНЕНИЯ загруженного модуля — не сбой загрузки: Vite шлёт обе в `vite:preloadError`, и guard действует
+     только на первую (Sentry AI-PUSHKA-BIZ-8Q: Safari 17.5, shiki, `.bytes is not a function`). */
+  it.each([
+    'e.bytes is not a function',
+    '(intermediate value).bytes is not a function',
+    "Cannot read properties of undefined (reading 'instantiator')",
+    "Cannot read properties of undefined (reading 'bytes')",
+    'Module specifier, \'#entry\' does not start with "/"',
+    "Unexpected token '<'",
+    'ReferenceError: window is not defined',
+  ])('ошибка исполнения модуля не совпадает: %j', (msg) => {
+    expect(STALE_CHUNK_PATTERNS.some((re) => re.test(msg))).toBe(false)
+    expect(isStaleChunkError(new TypeError(msg))).toBe(false)
   })
 })
 

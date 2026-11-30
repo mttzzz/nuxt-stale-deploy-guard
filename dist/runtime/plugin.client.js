@@ -1,6 +1,7 @@
 import { defineNuxtPlugin, reloadNuxtApp, useRouter, useRuntimeConfig } from "#app";
 import { createChunkReloadGuard } from "./chunk-reload-guard.js";
-import { isDeadLoadHandled, readDeadLoadBridge, RETRY_MARKER_KEY } from "./dead-load-bridge.js";
+import { isDeadLoadHandled, readDeadLoadBridge } from "./dead-load-bridge.js";
+import { RETRY_MARKER_KEY } from "./retry-marker.js";
 import { createSafeSessionStorage } from "./safe-storage.js";
 import { isStaleChunkError } from "./stale-chunk.js";
 function getCurrentLocationPath() {
@@ -82,7 +83,7 @@ export default defineNuxtPlugin((nuxtApp) => {
     }
   }
   nuxtApp.hook("app:chunkError", ({ error }) => {
-    if (deadLoadHandled()) {
+    if (!isStaleChunkError(error) || deadLoadHandled()) {
       return;
     }
     if (handOverBeforeMount(error)) {
@@ -129,8 +130,11 @@ export default defineNuxtPlugin((nuxtApp) => {
     void dropRetryMarker();
   });
   globalThis.addEventListener("vite:preloadError", (event) => {
-    event.preventDefault();
     const error = "payload" in event ? event.payload : void 0;
+    if (!isStaleChunkError(error)) {
+      return;
+    }
+    event.preventDefault();
     if (deadLoadHandled()) {
       return;
     }

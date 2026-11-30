@@ -1,3 +1,4 @@
+import { withRetryMarker } from "./retry-marker.js";
 import { isStaleChunkError } from "./stale-chunk.js";
 export const CHUNK_RELOAD_COOLDOWN_KEY = "chunk-reload:last-reload-at";
 export const CHUNK_RELOAD_ATTEMPTS_KEY = "chunk-reload:attempts";
@@ -162,7 +163,7 @@ export function createChunkReloadGuard(deps) {
       });
       return;
     }
-    requestReload(target);
+    requestReload(withRetryMarker(target, "chunk"));
   }
   return {
     verifyAndReload: (path, error) => verifyAndReload(path ?? "", error),

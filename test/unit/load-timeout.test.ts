@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LoadTimeoutDetail } from '../../src/runtime/chunk-reload-guard'
 import { DEAD_LOAD_GLOBAL } from '../../src/runtime/dead-load-bridge'
-import { closePages, createPage, type Page, type PageOptions, scriptWithTimeout } from './helpers/dead-load-page'
+import {
+  closePages,
+  createPage,
+  LOAD_ERROR,
+  type Page,
+  type PageOptions,
+  scriptWithTimeout,
+} from './helpers/dead-load-page'
 
 /*
  * Watchdog «приложение не загрузилось» (`app:load-timeout`): inline-скрипт из head копит ВИДИМОЕ время и, когда оно
@@ -270,7 +277,7 @@ describe('watchdog — что его гасит', () => {
 
   it('показан экран «страница не загрузилась»: интервал остановлен, отчёта нет', () => {
     const page = startPage({ url: 'https://app.example.com/a?sdg-retry=chunk' })
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.document.querySelector('[data-sdg-state="failed"]')).not.toBeNull()
     expect(page.liveIntervals()).toBe(0)
 
@@ -305,7 +312,7 @@ describe('watchdog — что его гасит', () => {
 
   it('после автоповтора страница не ушла → отчёт с kind увиденного сбоя: оверлей автоповтора watchdog не гасит', () => {
     const page = startPage()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledTimes(1)
 
     vi.advanceTimersByTime(TIMEOUT_MS)

@@ -9,7 +9,7 @@ import {
   resolveScreenTexts,
   resolveScreenTheme,
 } from '../../src/runtime/screen-config'
-import { closePages, createPage, normalizedColor, requireScreen } from './helpers/dead-load-page'
+import { closePages, createPage, LOAD_ERROR, normalizedColor, requireScreen } from './helpers/dead-load-page'
 
 /*
  * Палитра и тексты inline-экранов модуля — опции проекта (`theme`, `texts`). Проверяем на настоящем тексте
@@ -87,7 +87,7 @@ describe('палитра экранов', () => {
       }),
     })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     const root = requireScreen(page)
     expect(root.style.backgroundColor).toBe(normalizedColor(page, KP_THEME.dark.bg))
@@ -106,7 +106,7 @@ describe('палитра экранов', () => {
       }),
     })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     const root = requireScreen(page)
     expect(root.style.backgroundColor).toBe(normalizedColor(page, KP_THEME.light.bg))
@@ -147,7 +147,7 @@ describe('тексты экранов', () => {
       script: buildDeadLoadScript({ theme: DEFAULT_SCREEN_THEME, texts, loadTimeoutMs: 0 }),
     })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     const root = requireScreen(page)
     expect(root.querySelector('h1')?.textContent).toBe('Не открылось')
@@ -164,7 +164,7 @@ describe('тексты экранов', () => {
       }),
     })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     expect(requireScreen(page).textContent).toBe('Загружаем…')
   })

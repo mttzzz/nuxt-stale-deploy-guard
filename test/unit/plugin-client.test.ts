@@ -109,14 +109,69 @@ describe('plugin.client — канал доносит исходную ошиб�
   })
 })
 
-describe('plugin.client — preventDefault каналов не изменился', () => {
-  it('vite:preloadError гасится ВСЕГДА, даже если payload не похож на stale-chunk', () => {
-    const event = new Event('vite:preloadError', { cancelable: true })
-    Object.assign(event, { payload: new Error('что-то совсем другое') })
-    globalThis.dispatchEvent(event)
+/* Ошибка ИСПОЛНЕНИЯ загруженного модуля (Safari 17.5, shiki; Sentry AI-PUSHKA-BIZ-8Q) — не сбой загрузки. */
+const executionError = new TypeError('e.bytes is not a function')
+
+function preloadErrorEvent(payload?: unknown) {
+  const event = new Event('vite:preloadError', { cancelable: true })
+  if (payload !== undefined) {
+    Object.assign(event, { payload })
+  }
+  globalThis.dispatchEvent(event)
+  return event
+}
+
+describe('plugin.client — вердикт и preventDefault каналов vite:preloadError и app:chunkError: только сбой загрузки', () => {
+  it.each([
+    ['сеть: Failed to fetch dynamically imported module', chunkError],
+    [
+      'Firefox: error loading dynamically imported module',
+      new TypeError('error loading dynamically imported module: /_nuxt/a.js'),
+    ],
+    ['Safari: Importing a module script failed', new TypeError('Importing a module script failed.')],
+    ['CSS: Unable to preload CSS', new Error('Unable to preload CSS for /_nuxt/styled.BrPgSp9_.css')],
+    ['payload — строка с текстом сбоя загрузки', 'Failed to fetch dynamically imported module: /_nuxt/a.js'],
+  ])('vite:preloadError — %s: гасится и доходит до guard', (_name, payload) => {
+    const event = preloadErrorEvent(payload)
+
     expect(event.defaultPrevented).toBe(true)
+    expect(onlyBlocked().error).toBe(payload)
   })
 
+  it.each([
+    ['TypeError исполнения модуля (Safari 17.5, shiki)', executionError],
+    [
+      "Module specifier '#entry' (import map не разобран)",
+      new TypeError('Module specifier, \'#entry\' does not start with "/"'),
+    ],
+    ['произвольная ошибка', new Error('что-то совсем другое')],
+    ['payload — строка без сбоя загрузки', 'boom'],
+    ['payload нет вовсе', undefined],
+  ])('vite:preloadError — %s: не гасится, guard молчит (ни проб, ни события, ни reload)', (_name, payload) => {
+    const event = preloadErrorEvent(payload)
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(blocked).toEqual([])
+    expect(nuxtStub.reload).not.toHaveBeenCalled()
+  })
+
+  it('app:chunkError: ошибка исполнения модуля — guard молчит (Nuxt шлёт в хук тот же payload, что и vite:preloadError)', () => {
+    callHook('app:chunkError', { error: executionError })
+
+    expect(blocked).toEqual([])
+    expect(nuxtStub.reload).not.toHaveBeenCalled()
+  })
+
+  it('app:chunkError: сбой CSS — сбой загрузки, доходит до guard', () => {
+    const cssError = new Error('Unable to preload CSS for /_nuxt/styled.BrPgSp9_.css')
+
+    callHook('app:chunkError', { error: cssError })
+
+    expect(onlyBlocked().error).toBe(cssError)
+  })
+})
+
+describe('plugin.client — preventDefault остальных каналов не изменился', () => {
   it('unhandledrejection: stale-chunk гасится, прочее — нет и событий не рождает', () => {
     const stale = new Event('unhandledrejection', { cancelable: true })
     Object.assign(stale, { reason: chunkError })

@@ -50,6 +50,11 @@ Sentry.init({
 Sub-export не тянет за собой `@sentry/*` — типы структурные, фильтр работает с любым
 event-shape, имеющим `breadcrumbs`.
 
+`STALE_CHUNK_PATTERNS` — список сбоев ЗАГРУЗКИ чанка: `Failed to fetch dynamically imported module`,
+`error loading dynamically imported module`, `Importing a module script failed`, `Couldn't resolve component` и (с
+0.10.0) `Unable to preload CSS` — сбой стиля маршрута у Vite. Ошибка ИСПОЛНЕНИЯ модуля (TypeError в теле чанка) под
+шаблоны не попадает: guard её не трогает, и настоящая ошибка идёт в Sentry (см. «Ошибки исполнения модуля»).
+
 ## Что делает
 
 - Ставит `Cache-Control` headers через `routeRules`:
@@ -61,19 +66,27 @@ event-shape, имеющим `breadcrumbs`.
 - Сбой чанка/entry ДО `app:mounted` (первая загрузка страницы) ведёт inline-скрипт из head, без HEAD-проб:
   один автоповтор страницы с маркером `sdg-retry` в URL, а если и он не помог — экран «Страница не загрузилась»
   с кнопкой и событие `retry-failed` (см. «Мёртвая первая загрузка» ниже). Автоповтор один на цепочку сбоя: если
-  страницу только что (cooldown guard'а, 10 с) открыл reload самого guard'а, повтора нет — сразу экран.
+  страницу только что (cooldown guard'а, 10 с) открыл reload самого guard'а, повтора нет — сразу экран. Если задан
+  runtime `app.cdnURL`, повтор идёт вторым путём — с ассетами с собственного origin (см. «Второй путь»).
 - После монтирования ловит `vite:preloadError`, `app:chunkError`, `vue:error`, `unhandledrejection`, `error` →
   серия HEAD-проб на текущий путь (4 через 400 мс, cache-buster `sdg-probe`) → если ХОТЬ ОДНА
   увидела чужой build-id → reload через `reloadNuxtApp`. Reload только по доказательству, что
   вкладка сломана: работающую вкладку модуль сам не перезагружает.
 - Переход на маршрут, упавший после монтирования на загрузке чанка (`router.onError`: `Couldn't resolve component`
   или исходная ошибка импорта), сразу перезагружает вкладку на цель перехода (`reloadNuxtApp({ path })`, путь с
-  `app.baseURL`) — без HEAD-проб и при любом build-id. Так поступает и штатный reload Nuxt
+  `app.baseURL`) и с маркером `sdg-retry=chunk` (вторым путём, см. «Второй путь») — без HEAD-проб и при любом
+  build-id. Так поступает и штатный reload Nuxt
   (`experimental.emitRouteChunkError: 'automatic'`), но он узнаёт только ошибки из `app:chunkError`, а guard гасит
   `vite:preloadError`, и Vite-хелпер отдаёт роутеру `undefined` вместо ошибки. До 0.9.2 такой переход оставался немым
   кликом: Chromium до 155 включительно держит упавший `import()` в module map документа до перезагрузки, и ссылка не
   открывалась до F5 (Sentry AI-PUSHKA-BIZ-8Q: VPN оборвал prefetch чанка). Cooldown и circuit breaker — общие с
   верификацией. Сбой чанка без перехода (prefetch, async-компонент) — как раньше: пробы и вердикт.
+- Сбой ЗАГРУЗКИ чанка отличает от ошибки ИСПОЛНЕНИЯ загруженного модуля: `vite:preloadError` и `app:chunkError`
+  guard обрабатывает только по `isStaleChunkError(payload)` (с 0.10.0), а TypeError из тела чанка (Safari 17.5, shiki)
+  не гасит и не пробует лечить перезагрузкой — настоящая ошибка идёт в Vue и Sentry (см. «Ошибки исполнения модуля»).
+- Второй путь «через origin» (с 0.10.0): серверный плагин на документ с маркером `sdg-retry` при заданном
+  runtime `app.cdnURL` отдаёт страницу с ассетами сборки с собственного origin, а не с CDN — для клиента, до которого
+  путь к CDN не работает (см. «Второй путь: документ, переживший сбой CDN»). Опций нет.
 - Ошибку загрузки чанка guard глотает (`preventDefault`), поэтому каждый исход «перезагрузки не будет» —
   build-id совпал на всех пробах, cooldown, circuit breaker, нет build-id — он сообщает событием
   `app:chunk-reload-blocked` с исходной ошибкой (см. ниже). Иначе вкладка остаётся мёртвой, а в Sentry тишина.
@@ -220,7 +233,7 @@ verify-before-reload, reload упавшего перехода на цель, с
 
 | Источник                                                                                                                                                               | `kind`  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| событие window `vite:preloadError`                                                                                                                                     | `chunk` |
+| событие window `vite:preloadError`, если payload — сбой ЗАГРУЗКИ (`STALE_CHUNK_PATTERNS`), а не ошибка исполнения модуля                                               | `chunk` |
 | сбой в хуках и слушателях клиентского плагина: `app:chunkError`, `app:error`, `vue:error`, `unhandledrejection`, `error`, `router.onError` (тот же фильтр stale-chunk) | `chunk` |
 | `error`, пойманный на window в фазе capture, цель которого — `<script type="module" src>`                                                                              | `entry` |
 
@@ -230,15 +243,17 @@ verify-before-reload, reload упавшего перехода на цель, с
 
 1. Сбой на URL БЕЗ маркера (и вкладку не перезагружал guard, см. п. 3) → оверлей «Загружаем страницу…»
    (`data-sdg-state="loading"`) и `location.replace` на тот же URL + `sdg-retry=<kind>`: путь, прочие query и hash
-   сохраняются. Смена URL заодно обходит HTTP-кеш устаревшего HTML.
+   сохраняются. Смена URL заодно обходит HTTP-кеш устаревшего HTML, а маркер включает второй путь: при заданном
+   `app.cdnURL` сервер отдаёт такую страницу с ассетами с собственного origin (см. «Второй путь»).
 2. Сбой на URL, где маркер уже есть (любое значение) → экран «Страница не загрузилась» (`data-sdg-state="failed"`):
    заголовок `<h1>`, подсказка «Проверьте подключение к интернету и нажмите «Обновить».» и настоящая кнопка
    `<button type="button">` «Обновить» — `location.reload()`, маркер остаётся: одно нажатие = одна попытка.
 3. Сбой на странице, которую открыл reload guard'а: guard пишет в sessionStorage штамп `chunk-reload:last-reload-at`
    перед перезагрузкой (его cooldown — 10 с), скрипт читает штамп в момент сбоя. Штамп моложе cooldown'а — автоповтор
    уже потрачен (им был reload guard'а), и сбой идёт на тот же экран «не загрузилась» и `retry-failed`, а не на второй
-   reload через долю секунды после первого. Маркера в URL при этом нет: «Обновить» — обычная перезагрузка, и её
-   результат разбирается по правилам первой загрузки. Штамп отсутствует, не число, старше cooldown'а или
+   reload через долю секунды после первого. Если этот reload был вердиктом проб (чужой build-id), маркера в URL нет:
+   «Обновить» — обычная перезагрузка, и её результат разбирается по правилам первой загрузки. Reload упавшего перехода
+   несёт маркер `sdg-retry=chunk` сам: тогда экран — как после автоповтора. Штамп отсутствует, не число, старше cooldown'а или
    sessionStorage недоступен (SecurityError в WebView) — п. 1.
 4. После успешного `app:mounted` клиентский плагин сообщает скрипту `mounted()` и убирает из адреса только ключ
    `sdg-retry` через `router.replace` (прочие query и hash на месте).
@@ -288,6 +303,107 @@ kubernetes.container_name:=envoy "x-envoy-origin-path":~"sdg-retry=" | extract_r
   (`#/path?query`) маркер остаётся в адресе.
 - `router.replace` после монтирования меняет `route.query`: код, следящий за ним (`watch`, `useFetch({ watch })`),
   увидит одно изменение, а route middleware и хуки `page:start`/`page:finish` отработают для этой навигации ещё раз.
+
+## Второй путь: документ, переживший сбой CDN
+
+Проблема (Sentry AI-PUSHKA-BIZ-8Q, 9P). Приложение отдаёт ассеты сборки (`/_nuxt/`) с CDN (runtime `app.cdnURL`), а HTML
+и API — со своего origin. У части клиентов путь до CDN не работает (корпоративный прокси, оператор), а до origin
+работает. 25.11.2026 клиента 11 минут не пускало в приложение: каждая попытка восстановления — автоповтор страницы,
+кнопка «Обновить», reload упавшего перехода — получала тот же HTML с теми же адресами на CDN и падала так же.
+
+С 0.10.0 повтор идёт ДРУГИМ путём. Серверный плагин модуля на запрос HTML-документа с маркером `sdg-retry` в query
+(любое значение) при непустом runtime `app.cdnURL` отвечает страницей, где ассеты сборки лежат на собственном origin.
+Включается сам, опций нет. Без `app.cdnURL`, без маркера и для не-HTML ответа ответ остаётся прежним байт в байт.
+
+**Что делает сервер.** В готовом HTML переписываются ровно две вещи:
+
+1. адреса ассетов сборки `${cdnURL}${buildAssetsDir}` → `${baseURL}${buildAssetsDir}`: стили, `modulepreload` и
+   `prefetch`, entry `<script type="module" src>`, import map `#entry`. Дальше документ целиком живёт на origin: чанки
+   маршрутов Vite резолвит относительно entry, стили — относительно загрузившего их модуля;
+2. поле `cdnURL` в сериализованном конфиге клиента (`window.__NUXT__.config.app`) → пустая строка: клиентские
+   `buildAssetsURL()` и `publicAssetsURL()` тоже идут на origin.
+
+```text
+<!-- GET /?sdg-retry=entry, app.cdnURL = https://cdn.example.com — до правки ответ был такой же, как и без маркера -->
+<script type="importmap">{"imports":{"#entry":"https://cdn.example.com/_nuxt/B8LKD0nC.js"}}</script>
+<link rel="stylesheet" href="https://cdn.example.com/_nuxt/entry.0N8X_cIM.css" crossorigin>
+<script type="module" src="https://cdn.example.com/_nuxt/B8LKD0nC.js" crossorigin></script>
+<script>window.__NUXT__.config={…,app:{baseURL:"/",buildAssetsDir:"/_nuxt/",cdnURL:"https://cdn.example.com"}}</script>
+
+<!-- после правки -->
+<script type="importmap">{"imports":{"#entry":"/_nuxt/B8LKD0nC.js"}}</script>
+<link rel="stylesheet" href="/_nuxt/entry.0N8X_cIM.css" crossorigin>
+<script type="module" src="/_nuxt/B8LKD0nC.js" crossorigin></script>
+<script>window.__NUXT__.config={…,app:{baseURL:"/",buildAssetsDir:"/_nuxt/",cdnURL:""}}</script>
+```
+
+Остальное не трогается: другие адреса на тот же хост (файлы пользователей, public-файлы, `preconnect` на CDN) и
+содержимое страницы. Правило берёт `app.cdnURL`, `app.baseURL` и `app.buildAssetsDir` из runtime-конфига — те же поля, из
+которых рендерер Nuxt строит адреса.
+
+**Триггеры** — любой повтор страницы, у которого в URL оказывается маркер:
+
+| Источник                                                                                       | Маркер                                                                           |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| автоповтор inline-скрипта «мёртвая первая загрузка» (сбой чанка/entry до `app:mounted`)        | `sdg-retry=chunk` или `sdg-retry=entry` — ставит скрипт                          |
+| кнопка «Обновить» на экране «Страница не загрузилась»                                          | маркер уже в URL: `location.reload()` его не убирает                             |
+| reload guard'а после упавшего перехода (`handleFailedNavigation`: чанк маршрута не загрузился) | `sdg-retry=chunk` к цели; прочие query и hash на месте, имеющийся не дублируется |
+
+Не триггеры: reload по доказанному чужому build-id (`verifyAndReload`, poll) — страница уходит на свежую сборку, и
+путь до CDN тут ни при чём; сбой prefetch чанка без перехода — вкладка жива, нужен только вердикт проб.
+
+**Срок жизни — один документ.** Ни cookie, ни состояния на сервере или в браузере. После `app:mounted` клиентский плагин
+убирает маркер из адреса (`router.replace`), но загруженный документ остаётся на origin до выгрузки; F5 и новая вкладка
+снова начинают с CDN. Маркер в URL значит и «автоповтор потрачен»: повторный сбой до монтирования на такой странице —
+сразу экран «Страница не загрузилась».
+
+**Принятая дыра: окно роллинга.** Документ на втором пути в окне rolling-деплоя (около 1,5 мин на выкатку) может
+спросить у пода чанк другого билда и получить 404: под отдаёт `/_nuxt/` только своего билда, а из бакета CDN под ничего не
+добирает. Такой сбой лечит обычная цепочка: после монтирования — пробы build-id и reload, до монтирования — экран.
+
+Ограничения:
+
+- Хук видит документ, который рендерер Nuxt собирает на каждый запрос: SPA-оболочку (`ssr: false`) и SSR-страницу.
+  Предрендеренный HTML (`nuxt generate`, `routeRules.prerender`) отдаёт статика, до рендерера он не доходит; потоковый
+  SSR (`routeRules.streaming`, Nuxt 4.6) отдаёт тело потоком, а не строкой, — такой документ не переписывается и идёт
+  прежним путём.
+- HTTP-заголовок `Link` и Early Hints (`103`) с preload-подсказками несут адреса CDN и не переписываются. Это подсказки:
+  их сбой страницу не ломает.
+- Адреса payload'а (`_payload.json` при `payloadExtraction`: `routeRules.isr`/`cache` и prerender) строятся от
+  `app.cdnURL`/`app.baseURL`, а не от `buildAssetsDir`, и не переписываются.
+- Кеш HTML перед сервером, игнорирующий query, вернёт страницу без переписывания: модуль отдаёт HTML с `no-store`, а такой
+  кеш — настройка самого проекта.
+- Маркер — часть контракта модуля (`sdg-retry`, любое значение): чужой параметр с таким именем включит второй путь.
+
+Почему хук `render:response`, а не `render:html` или `beforeResponse` — шапка `src/runtime/server/plugin.ts`: рендерер
+Nuxt проводит каждый документ через `defineRenderHandler` Nitro, там тело — готовая строка с `<head>`, import map и
+inline-конфигом, а адрес entry в import map рендерер кеширует на процесс, так что подменить его до рендера на один запрос
+нельзя. Правила переписывания — `src/runtime/origin-fallback.ts`. Проверено e2e на прод-сборках Nuxt 4.6.4: SPA-оболочка и
+SSR-документ (адрес CDN с путём и хвостовым слэшем), а в настоящем Chromium — три сценария: CDN лежит с первой
+загрузки, CDN падает на смонтированной странице, сбой стиля.
+
+## Ошибки исполнения модуля: guard их не трогает
+
+Проблема (Sentry AI-PUSHKA-BIZ-8Q, Safari 17.5). Vite шлёт в событие `vite:preloadError` не только сбой ЗАГРУЗКИ
+динамического импорта, но и любую ошибку, которую загруженный модуль бросил при ИСПОЛНЕНИИ: модуль shiki в Safari 17.5
+упал на `.bytes is not a function`. Guard глотал её (`preventDefault`) и отчитывался «чанк не загрузился, билд
+актуален» (`not-stale`), Vite отдавал `undefined`, и следом падала производная ошибка `e.instantiator`. Настоящей ошибки
+в Sentry не было.
+
+С 0.10.0 guard действует на `vite:preloadError` и на хук `app:chunkError` (Nuxt пересылает в него тот же payload) ТОЛЬКО
+для сбоя загрузки: `isStaleChunkError(payload)` — шаблоны `STALE_CHUNK_PATTERNS`, включая новый `Unable to preload CSS`
+(сбой `<link rel="stylesheet">` у Vite: без него сбои стилей перестали бы обрабатываться). Иначе — тишина: событие не
+гасится, пробы и reload не запускаются, мост inline-скрипта не зовётся и `not-stale` не шлётся. Vite бросает настоящую
+ошибку дальше, она доходит до Vue и Sentry.
+
+Тот же фильтр — у inline-скрипта «мёртвая первая загрузка»: его слушатель `vite:preloadError` обрабатывает только сбой
+загрузки. `source` и `flags` шаблонов вшиты в текст скрипта из `STALE_CHUNK_PATTERNS` (равенство держит тест; в браузере
+без флага `u` шаблон собирается без него). Ошибка исполнения до монтирования не даёт ни автоповтора, ни экрана
+«Страница не загрузилась», ни `retry-failed`; событие без payload тоже пропускается.
+
+Штатный reload Nuxt (`experimental.emitRouteChunkError: 'automatic'`, дефолт) этим не отключается: он перезагружает
+вкладку на цель упавшего перехода при ЛЮБОМ `vite:preloadError`, в том числе при ошибке исполнения. Это делает Nuxt, а не
+guard (у его reload нет маркера `sdg-retry`); на странице ошибки после него будет настоящая ошибка.
 
 ## SSR-документы: содержимое не прячем
 
@@ -583,9 +699,13 @@ User-defined `routeRules` имеют приоритет над дефолтам�
 bun install
 bun run dev:prepare    # генерит .nuxt/ и dist stub
 bun run dev            # playground на localhost:3000
-bun run test           # unit (vitest + happy-dom) и e2e (сборка фикстур Nuxt)
+bun run test           # unit (vitest + happy-dom) и e2e (сборка фикстур Nuxt; второй путь — в настоящем Chromium)
 bun run prepack        # билд dist/ через @nuxt/module-builder; dist/ коммитится вместе с правкой src/ (CI сверяет)
 ```
+
+Браузерные e2e (`test/e2e/origin-fallback-spa.test.ts`) идут через Playwright (`playwright-core` 1.65.1 → Chromium 159). Браузер
+ставится один раз: `bunx playwright-core install chromium` (в CI — шаг workflow; в lane Chromium уже лежит в
+`PLAYWRIGHT_BROWSERS_PATH`).
 
 ## License
 

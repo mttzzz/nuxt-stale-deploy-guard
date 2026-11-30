@@ -6,9 +6,11 @@ import type { RetryFailedKind } from './chunk-reload-guard'
  * скрипта (~5 КБ) утащил бы его туда же.
  *
  * Скрипт стоит в head и кладёт мост в общее состояние — `window.__sdgDeadLoad` (см. inline-screen.ts):
- *   - `fail(kind, error?, url?)` — pre-mount сбой чанка: скрипт сам решает — повтор с маркером `sdg-retry` или
- *     экран «Страница не загрузилась» + событие `retry-failed` (экран — когда маркер в URL уже есть либо страницу
- *     меньше cooldown'а назад открыл reload guard'а: автоповтор потрачен). Идемпотентно (реагирует на первый сбой);
+ *   - `fail(kind, error?, url?)` — pre-mount сбой чанка: скрипт сам решает — повтор с маркером `sdg-retry` (повтор
+ *     идёт вторым путём: сервер отдаёт страницу с ассетами с собственного origin, если задан `app.cdnURL`; см.
+ *     `retry-marker.ts`) или экран «Страница не загрузилась» + событие `retry-failed` (экран — когда маркер в URL уже
+ *     есть либо страницу меньше cooldown'а назад открыл reload guard'а: автоповтор потрачен). Идемпотентно (реагирует
+ *     на первый сбой);
  *   - `mounted()` — `app:mounted` случился: скрипт больше ни на что не реагирует;
  *   - `handled()` — «документ уже пережил сбой» (автоповтор сделан, показан экран «не загрузилась» или — на
  *     документе, отрендеренном на сервере, — сбой молча поглощён: см. `SSR_MARKER_ATTR`). Есть только в
@@ -17,9 +19,9 @@ import type { RetryFailedKind } from './chunk-reload-guard'
  * Моста нет (dev, где inline-скрипты не добавляются, или старый кешированный HTML без него) — плагин ведёт
  * себя как раньше: HEAD-пробы, verify-before-reload и события not-stale/circuit-breaker/cooldown.
  *
- * `RETRY_MARKER_KEY` — ключ query, который скрипт ставит на URL при автоповторе, а плагин убирает из URL после
- * `app:mounted`. Литерал `sdg-retry` есть и в тексте скрипта (там строка, а не импорт); их равенство держит
- * тест, который гоняет и скрипт, и плагин.
+ * Маркер повтора `sdg-retry` (ключ, `hasRetryMarker`, `withRetryMarker`) — отдельный листовой модуль
+ * `retry-marker.ts`: его берут ещё и guard, и серверный плагин. Литерал `sdg-retry` есть и в тексте скрипта (там
+ * строка, а не импорт); их равенство держит тест, который гоняет и скрипт, и плагин.
  *
  * `SSR_MARKER_ATTR` — атрибут `<html data-sdg-ssr="">`, метка «документ отрендерен на сервере». Её ставит
  * серверный плагин модуля (`plugin.server.ts`), а inline-скрипт читает ОДИН раз при старте: на помеченном
@@ -28,7 +30,6 @@ import type { RetryFailedKind } from './chunk-reload-guard'
  * гоняет и скрипт, и плагин.
  */
 
-export const RETRY_MARKER_KEY = 'sdg-retry'
 export const DEAD_LOAD_GLOBAL = '__sdgDeadLoad'
 export const SSR_MARKER_ATTR = 'data-sdg-ssr'
 

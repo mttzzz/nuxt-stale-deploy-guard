@@ -98,7 +98,12 @@ export default defineNuxtModule<ModuleOptions>({
       resolved,
     ) as ResolvedModuleOptions
 
-    /* 3) Server plugin (Nitro) — оставляем всегда: cache-headers нужны и в dev для корректности. */
+    /*
+     * 3) Server plugin (Nitro) — оставляем всегда: cache-headers нужны и в dev для корректности. Он же включает второй
+     *    путь «через origin» (хук `render:response`, origin-fallback.ts): HTML-документ с маркером `sdg-retry` в query
+     *    при заданном runtime `app.cdnURL` получает адреса ассетов сборки на собственный origin. Опций нет: без
+     *    `app.cdnURL` и без маркера ответ не меняется.
+     */
     addServerPlugin(resolver.resolve('./runtime/server/plugin'))
 
     /* 4) Client plugin — в dev пропускаем (см. shouldEnableClientGuard + skipInDev option). */
@@ -111,9 +116,11 @@ export default defineNuxtModule<ModuleOptions>({
      *    а) «Страница не загрузилась» (dead-load.ts, Sentry KP-MODMB-COM-1H): сбой чанка/entry ДО `app:mounted`
      *       оставлял вкладку мёртвой на 500 Nuxt — `nuxt:router` (enforce: 'pre') стартует первую навигацию раньше
      *       клиентского плагина. Скрипт — одна автоперезагрузка с маркером `sdg-retry` (её тратит и reload guard'а:
-     *       страница, открытая им меньше cooldown'а назад, повтора не получает), после повторного сбоя экран
-     *       с кнопкой «Обновить» и событие `retry-failed`. tagPosition head + числовой tagPriority: слушатели
-     *       обязаны стоять в HTML РАНЬШЕ entry `<script type="module">`.
+     *       страница, открытая им меньше cooldown'а назад, повтора не получает) — вторым путём, через origin, если
+     *       задан `app.cdnURL` (серверный плагин, п. 3); после повторного сбоя экран с кнопкой «Обновить» и событие
+     *       `retry-failed`. Фильтр: `vite:preloadError` скрипт обрабатывает, только если payload — сбой ЗАГРУЗКИ
+     *       (`STALE_CHUNK_PATTERNS`), ошибку исполнения модуля пропускает. tagPosition head + числовой tagPriority:
+     *       слушатели обязаны стоять в HTML РАНЬШЕ entry `<script type="module">`.
      *    б) Проверка import maps + экран для браузеров без них (iOS < 16.4: Nuxt 4.1+ кладёт entry в
      *       `<script type="importmap">`, без поддержки страница падает на 500 `Module specifier '#entry'`, а
      *       guard молча глотает ошибку — прод-инцидент ai.pushka.biz 15.10.2026). bodyClose: importmap из head

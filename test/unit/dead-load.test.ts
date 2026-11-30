@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { RetryFailedBlockedDetail } from '../../src/runtime/chunk-reload-guard'
-import { RETRY_MARKER_KEY } from '../../src/runtime/dead-load-bridge'
+import { DEAD_LOAD_GLOBAL } from '../../src/runtime/dead-load-bridge'
+import { RETRY_MARKER_KEY } from '../../src/runtime/retry-marker'
 import {
   closePages,
   createPage,
   ENTRY_URL,
   expectNothingHappened,
+  LOAD_ERROR,
   requireScreen,
   screenOf,
 } from './helpers/dead-load-page'
@@ -43,7 +45,7 @@ describe('сбой чанка до монтирования — первая п�
   it('«первая попытка» молчит для Sentry: события app:chunk-reload-blocked нет, reload() не зовётся', () => {
     const page = createPage()
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.details).toEqual([])
     expect(page.reload).not.toHaveBeenCalled()
   })
@@ -51,7 +53,7 @@ describe('сбой чанка до монтирования — первая п�
   it('ключ маркера — тот, что убирает плагин после монтирования', () => {
     const page = createPage({ url: 'https://app.example.com/' })
     page.run()
-    page.preloadError()
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledExactlyOnceWith(`https://app.example.com/?${RETRY_MARKER_KEY}=chunk`)
   })
 
@@ -82,7 +84,7 @@ describe('сбой чанка до монтирования — первая п�
   ])('URL: %s', (_name, url, expected) => {
     const page = createPage({ url })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledExactlyOnceWith(expected)
     expect(screenOf(page)?.dataset.sdgState).toBe('loading')
   })
@@ -167,7 +169,7 @@ describe('сбой на URL с маркером — экран «Страниц�
   it('кнопка «Обновить» → location.reload() (маркер остаётся: одно нажатие = одна попытка)', () => {
     const page = createPage({ url: RETRY_URL })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     requireScreen(page).querySelector('button')?.click()
     expect(page.reload).toHaveBeenCalledOnce()
     expect(page.replace).not.toHaveBeenCalled()
@@ -185,10 +187,11 @@ describe('сбой на URL с маркером — экран «Страниц�
     expect(detail && 'url' in detail).toBe(false)
   })
 
-  it('chunk без payload → событие без ключа error', () => {
+  it("chunk без ошибки (мост fail('chunk') без аргументов) → событие без ключа error", () => {
     const page = createPage({ url: RETRY_URL })
     page.run()
-    page.preloadError()
+    const bridge = Reflect.get(page.window, DEAD_LOAD_GLOBAL) as { fail: (kind: string) => void }
+    bridge.fail('chunk')
     expect(page.details).toEqual([{ reason: 'retry-failed', kind: 'chunk' }])
     expect('error' in (page.details[0] as object)).toBe(false)
   })
@@ -206,7 +209,7 @@ describe('сбой на URL с маркером — экран «Страниц�
   it('kind — сбой ТЕКУЩЕЙ загрузки, а не значение маркера (повтор по entry, упал чанк → chunk)', () => {
     const page = createPage({ url: 'https://app.example.com/a?sdg-retry=entry' })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.details).toEqual([expect.objectContaining({ reason: 'retry-failed', kind: 'chunk' })])
   })
 
@@ -221,7 +224,7 @@ describe('сбой на URL с маркером — экран «Страниц�
   ])('маркер распознан: %s → экран, без replace', (_name, url) => {
     const page = createPage({ url })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(requireScreen(page).dataset.sdgState).toBe('failed')
     expect(page.replace).not.toHaveBeenCalled()
     expect(page.details).toHaveLength(1)
@@ -230,7 +233,7 @@ describe('сбой на URL с маркером — экран «Страниц�
   it('маркер в hash — не маркер (это не query страницы)', () => {
     const page = createPage({ url: 'https://app.example.com/a#/x?sdg-retry=chunk' })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledOnce()
     expect(requireScreen(page).dataset.sdgState).toBe('loading')
   })
@@ -240,8 +243,8 @@ describe('один сбой за загрузку страницы', () => {
   it('после первой попытки повторные сбои не дают ни второго replace, ни второго экрана', () => {
     const page = createPage()
     page.run()
-    page.preloadError(new Error('first'))
-    page.preloadError(new Error('second'))
+    page.preloadError(new TypeError('Failed to fetch dynamically imported module: first'))
+    page.preloadError(new TypeError('Failed to fetch dynamically imported module: second'))
     page.failScript(page.addScript({ type: 'module', src: ENTRY_URL }))
     expect(page.replace).toHaveBeenCalledOnce()
     expect(page.document.querySelectorAll('[data-sdg-dead-load]')).toHaveLength(1)
@@ -251,9 +254,9 @@ describe('один сбой за загрузку страницы', () => {
   it('на экране «не загрузилась» повторные сбои не дают второго события и второго экрана', () => {
     const page = createPage({ url: 'https://app.example.com/a?sdg-retry=chunk' })
     page.run()
-    const first = new Error('first')
+    const first = new TypeError('Failed to fetch dynamically imported module: first')
     page.preloadError(first)
-    page.preloadError(new Error('second'))
+    page.preloadError(new TypeError('Failed to fetch dynamically imported module: second'))
     page.failScript(page.addScript({ type: 'module', src: ENTRY_URL }))
     expect(page.details).toHaveLength(1)
     expect((page.details[0] as RetryFailedBlockedDetail).error).toBe(first)
@@ -265,7 +268,7 @@ describe('location.replace недоступен', () => {
   it('replace бросает → сразу экран «не загрузилась» и событие retry-failed, а не вечный «Загружаем…»', () => {
     const page = createPage({ replaceThrows: true })
     page.run()
-    const error = new Error('boom')
+    const error = LOAD_ERROR
     page.preloadError(error)
     expect(page.replace).toHaveBeenCalledOnce()
     expect(requireScreen(page).dataset.sdgState).toBe('failed')
