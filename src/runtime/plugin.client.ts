@@ -1,7 +1,8 @@
 import { defineNuxtPlugin, reloadNuxtApp, useRouter, useRuntimeConfig } from '#app'
 
 import { createChunkReloadGuard } from './chunk-reload-guard'
-import { isDeadLoadHandled, readDeadLoadBridge, RETRY_MARKER_KEY } from './dead-load-bridge'
+import { isDeadLoadHandled, readDeadLoadBridge } from './dead-load-bridge'
+import { RETRY_MARKER_KEY } from './retry-marker'
 import { createSafeSessionStorage } from './safe-storage'
 import { isStaleChunkError } from './stale-chunk'
 
@@ -23,20 +24,31 @@ import { isStaleChunkError } from './stale-chunk'
  * `app:chunkError`): с ней guard шлёт событие `app:chunk-reload-blocked` на каждый исход «reload не
  * случится» — подробности в chunk-reload-guard.ts.
  *
+ * Ошибка ИСПОЛНЕНИЯ загруженного модуля (TypeError в теле чанка: Safari 17.5, shiki, `.bytes is not a function`) —
+ * не сбой загрузки: Vite шлёт её в то же `vite:preloadError`, и Nuxt пересылает тот же payload в `app:chunkError`.
+ * Оба канала действуют (`preventDefault`, мост inline-скрипта, пробы, reload) ТОЛЬКО на `isStaleChunkError(payload)`;
+ * иначе плагин молчит, не гасит событие, и Vite бросает настоящую ошибку дальше (Sentry AI-PUSHKA-BIZ-8Q). Раньше
+ * guard глотал её, отчитывался «чанк не загрузился, билд актуален», а Vite отдавал `undefined` — и падала производная
+ * ошибка. Сбой CSS (`Unable to preload CSS`) — сбой загрузки и обрабатывается как раньше.
+ *
  * Упавший ПЕРЕХОД на маршрут (`router.onError` с ошибкой загрузки чанка во вкладке, уже смонтированной) — отдельный
  * исход: guard сразу перезагружает вкладку на цель перехода (`handleFailedNavigation`, без проб), путь — baseURL +
- * `to.fullPath`, как у штатного reload Nuxt (`chunk-reload.client`). Зачем — chunk-reload-guard.ts. До монтирования
- * такой сбой, как и любой другой, уходит мосту inline-скрипта.
+ * `to.fullPath`, как у штатного reload Nuxt (`chunk-reload.client`), плюс маркер `sdg-retry=chunk`: страница идёт вторым
+ * путём — сервер отдаёт её с ассетами с собственного origin, если задан `app.cdnURL`. Зачем — chunk-reload-guard.ts.
+ * До монтирования такой сбой, как и любой другой, уходит мосту inline-скрипта.
  *
  * Сбой чанка ДО `app:mounted` (pre-mount) ведёт не guard, а inline-скрипт `dead-load.ts` из head: мост
  * `window.__sdgDeadLoad` (`dead-load-bridge.ts`) принимает `fail('chunk', error)` из тех же каналов и решает
- * сразу, без HEAD-проб — автоповтор страницы с маркером `sdg-retry` либо экран «Страница не загрузилась» (экран и
- * тогда, когда страницу только что открыл reload самого guard'а: его cooldown в sessionStorage — это уже потраченный
- * автоповтор, второго reload не будет).
+ * сразу, без HEAD-проб — автоповтор страницы с маркером `sdg-retry` (вторым путём: при заданном `app.cdnURL` сервер
+ * отдаёт страницу с ассетами с собственного origin, и сбой пути до CDN её уже не касается) либо экран «Страница не
+ * загрузилась» (экран и тогда, когда страницу только что открыл reload самого guard'а: его cooldown в sessionStorage —
+ * это уже потраченный автоповтор, второго reload не будет).
  * Зачем: `nuxt:router` (enforce: 'pre') стартует первую навигацию раньше этого плагина, и транзитный сбой
  * первого чанка оставлял вкладку мёртвой на странице ошибки Nuxt. На `app:mounted` плагин сообщает мосту
  * `mounted()` и убирает из URL ключ `sdg-retry` (`router.replace`, прочие query и hash на месте); с этого
- * момента каналы работают как всегда — через guard. Нет моста (dev, старый HTML) — плагин как раньше.
+ * момента каналы работают как всегда — через guard. Второй путь живёт один документ: после `router.replace` он
+ * остаётся на origin до выгрузки, а F5 и новая вкладка снова начинают с CDN. Нет моста (dev, старый HTML) — плагин
+ * как раньше.
  *
  * Документ, который УЖЕ пережил сбой (мост сообщил `handled()` — сделан автоповтор или показан экран
  * «Страница не загрузилась»), для плагина мёртв: все каналы молчат до конца жизни документа, `app:mounted`
@@ -152,7 +164,7 @@ export default defineNuxtPlugin((nuxtApp) => {
   }
 
   nuxtApp.hook('app:chunkError', ({ error }) => {
-    if (deadLoadHandled()) {
+    if (!isStaleChunkError(error) || deadLoadHandled()) {
       return
     }
     if (handOverBeforeMount(error)) {
@@ -210,9 +222,13 @@ export default defineNuxtPlugin((nuxtApp) => {
   })
 
   globalThis.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault()
     /* Vite кладёт ошибку в `event.payload` (не `detail`). */
     const error: unknown = 'payload' in event ? event.payload : undefined
+    /* Ошибка исполнения модуля — не сбой загрузки: событие не гасим, Vite бросит настоящую ошибку дальше. */
+    if (!isStaleChunkError(error)) {
+      return
+    }
+    event.preventDefault()
     if (deadLoadHandled()) {
       return
     }

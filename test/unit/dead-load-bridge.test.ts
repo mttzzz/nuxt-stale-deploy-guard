@@ -8,6 +8,7 @@ import {
   createPage,
   ENTRY_URL,
   expectNothingHappened,
+  LOAD_ERROR,
   type Page,
   type PageOptions,
   requireScreen,
@@ -75,7 +76,7 @@ describe('мост fail() и mounted() для клиентского плаги�
     const page = createPage()
     page.run()
     bridgeOf(page).mounted()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     page.failScript(page.addScript({ type: 'module', src: ENTRY_URL }))
     bridgeOf(page).fail('chunk', new Error('boom'))
     expectNothingHappened(page)
@@ -84,7 +85,7 @@ describe('мост fail() и mounted() для клиентского плаги�
   it('mounted() на экране «не загрузилась» экран не убирает (приложение могло показать страницу ошибки Nuxt)', () => {
     const page = createPage({ url: 'https://app.example.com/a?sdg-retry=chunk' })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     bridgeOf(page).mounted()
     expect(requireScreen(page).dataset.sdgState).toBe('failed')
     expect(page.details).toHaveLength(1)
@@ -104,7 +105,7 @@ describe('мост handled(): документ, уже переживший сб
   it('автоповтор (сбой на URL без маркера) → true', () => {
     const page = createPage()
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledOnce()
     expect(bridgeOf(page).handled()).toBe(true)
   })
@@ -112,7 +113,7 @@ describe('мост handled(): документ, уже переживший сб
   it('экран «Страница не загрузилась» (сбой на URL с маркером) → true', () => {
     const page = createPage({ url: 'https://app.example.com/a?sdg-retry=chunk' })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(requireScreen(page).dataset.sdgState).toBe('failed')
     expect(bridgeOf(page).handled()).toBe(true)
   })
@@ -120,7 +121,7 @@ describe('мост handled(): документ, уже переживший сб
   it('не сбрасывается после mounted(): истина остаётся', () => {
     const page = createPage()
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     bridgeOf(page).mounted()
     expect(bridgeOf(page).handled()).toBe(true)
   })
@@ -129,7 +130,7 @@ describe('мост handled(): документ, уже переживший сб
     const page = createPage()
     page.run()
     bridgeOf(page).mounted()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expectNothingHappened(page)
     expect(bridgeOf(page).handled()).toBe(false)
   })
@@ -156,7 +157,7 @@ describe('экран «браузер без import maps» уже взял ст�
     }
     expect(page.document.querySelector('[data-sdg-unsupported]')).not.toBeNull()
     page.failScript(page.addScript({ type: 'module', src: ENTRY_URL }))
-    page.preloadError(new Error('Module specifier, \'#entry\' does not start with "/"'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).not.toHaveBeenCalled()
     expect(screenOf(page)).toBeNull()
     expect(page.details).toEqual([UNSUPPORTED_EVENT])

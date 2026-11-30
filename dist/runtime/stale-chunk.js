@@ -2,7 +2,8 @@ export const STALE_CHUNK_PATTERNS = [
   /Couldn't resolve component/iu,
   /Failed to fetch dynamically imported module/iu,
   /error loading dynamically imported module/iu,
-  /Importing a module script failed/iu
+  /Importing a module script failed/iu,
+  /Unable to preload CSS/iu
 ];
 export function isStaleChunkMessage(message) {
   return STALE_CHUNK_PATTERNS.some((pattern) => pattern.test(message));

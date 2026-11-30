@@ -15,6 +15,13 @@ import { DEFAULT_SCREEN_TEXTS, DEFAULT_SCREEN_THEME } from '../../../src/runtime
 export const PAGE_URL = 'https://app.example.com/invite/abc?x=1#top'
 export const ENTRY_URL = 'https://cdn.example.com/_nuxt/entry.abc123.js'
 
+/* Сбой ЗАГРУЗКИ чанка — payload `vite:preloadError`, как его шлёт Vite в Chrome. Скрипт обрабатывает только такие
+   payload'ы (шаблоны `STALE_CHUNK_PATTERNS`): произвольная ошибка вроде `new Error('boom')` для него — ошибка
+   ИСПОЛНЕНИЯ модуля, а не загрузки, и событие он пропускает. */
+export const LOAD_ERROR = new TypeError(
+  'Failed to fetch dynamically imported module: https://cdn.example.com/_nuxt/invite.abc123.js',
+)
+
 export const DARK = { bg: '#1d161e', accent: '#c084fc' }
 export const LIGHT = { bg: '#ffffff', accent: '#9333ea' }
 

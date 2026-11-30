@@ -6,6 +6,7 @@ import {
   createPage,
   ENTRY_URL,
   expectNothingHappened,
+  LOAD_ERROR,
   type Page,
   requireScreen,
   screenOf,
@@ -69,8 +70,8 @@ describe("reload guard'а меньше cooldown назад — автоповт�
     const page = createPage()
     stampGuardReload(page, 300)
     page.run()
-    page.preloadError(new Error('first'))
-    page.preloadError(new Error('second'))
+    page.preloadError(new TypeError('Failed to fetch dynamically imported module: first'))
+    page.preloadError(new TypeError('Failed to fetch dynamically imported module: second'))
     page.failScript(page.addScript({ type: 'module', src: ENTRY_URL }))
     expectFailureScreen(page)
     expect(page.details).toHaveLength(1)
@@ -81,13 +82,13 @@ describe("reload guard'а меньше cooldown назад — автоповт�
     const inside = createPage()
     stampGuardReload(inside, CHUNK_RELOAD_COOLDOWN_MS - 1)
     inside.run()
-    inside.preloadError()
+    inside.preloadError(LOAD_ERROR)
     expectFailureScreen(inside)
 
     const outside = createPage()
     stampGuardReload(outside, CHUNK_RELOAD_COOLDOWN_MS)
     outside.run()
-    outside.preloadError()
+    outside.preloadError(LOAD_ERROR)
     expect(outside.replace).toHaveBeenCalledExactlyOnceWith(
       'https://app.example.com/invite/abc?x=1&sdg-retry=chunk#top',
     )
@@ -98,7 +99,7 @@ describe("reload guard'а меньше cooldown назад — автоповт�
     const page = createPage({ url: 'https://app.example.com/invite/abc?sdg-retry=chunk' })
     stampGuardReload(page, 300)
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expectFailureScreen(page)
     expect(page.details).toHaveLength(1)
   })
@@ -107,7 +108,7 @@ describe("reload guard'а меньше cooldown назад — автоповт�
     const page = createPage()
     stampGuardReload(page, 300)
     page.run()
-    page.preloadError()
+    page.preloadError(LOAD_ERROR)
     requireScreen(page).querySelector('button')?.click()
     expect(page.reload).toHaveBeenCalledOnce()
     expect(page.replace).not.toHaveBeenCalled()
@@ -119,7 +120,7 @@ describe("reload guard'а меньше cooldown назад — автоповт�
     const page = createPage()
     stampGuardReload(page, 300)
     page.run()
-    page.preloadError()
+    page.preloadError(LOAD_ERROR)
     vi.advanceTimersByTime(120_000)
     expect(page.timeouts).toEqual([])
     expect(page.liveIntervals()).toBe(0)
@@ -131,7 +132,7 @@ describe('штампа нет или он не про этот документ 
     const page = createPage()
     stampGuardReload(page, CHUNK_RELOAD_COOLDOWN_MS + 5000)
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledExactlyOnceWith('https://app.example.com/invite/abc?x=1&sdg-retry=chunk#top')
     expect(requireScreen(page).dataset.sdgState).toBe('loading')
     expect(page.details).toEqual([])
@@ -146,7 +147,7 @@ describe('штампа нет или он не про этот документ 
     const page = createPage()
     page.window.sessionStorage.setItem(CHUNK_RELOAD_COOLDOWN_KEY, raw)
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledOnce()
     expect(page.details).toEqual([])
   })
@@ -156,7 +157,7 @@ describe('штампа нет или он не про этот документ 
     page.window.sessionStorage.setItem('chunk-reload:attempts', JSON.stringify([NOW - 100]))
     page.window.sessionStorage.setItem('nuxt:reload', JSON.stringify({ path: '/invite/abc', expires: NOW + 5000 }))
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).toHaveBeenCalledOnce()
     expect(page.details).toEqual([])
   })
@@ -170,7 +171,7 @@ describe('штампа нет или он не про этот документ 
       configurable: true,
     })
     page.run()
-    expect(() => page.preloadError(new Error('boom'))).not.toThrow()
+    expect(() => page.preloadError(LOAD_ERROR)).not.toThrow()
     expect(page.replace).toHaveBeenCalledOnce()
     expect(requireScreen(page).dataset.sdgState).toBe('loading')
   })
@@ -189,7 +190,7 @@ describe('штамп не отменяет остальные правила', (
     stampGuardReload(page, 300)
     page.run()
     page.mounted()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expectNothingHappened(page)
   })
 
@@ -197,7 +198,7 @@ describe('штамп не отменяет остальные правила', (
     const page = createPage({ ssr: true })
     stampGuardReload(page, 300)
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(page.replace).not.toHaveBeenCalled()
     expect(page.details).toEqual([])
     expect(screenOf(page)).toBeNull()

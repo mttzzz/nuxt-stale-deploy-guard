@@ -2,7 +2,16 @@ import { parse } from 'acorn'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DEAD_LOAD_SCRIPT } from '../../src/runtime/dead-load'
-import { closePages, createPage, DARK, LIGHT, normalizedColor, PAGE_URL, requireScreen } from './helpers/dead-load-page'
+import {
+  closePages,
+  createPage,
+  DARK,
+  LIGHT,
+  LOAD_ERROR,
+  normalizedColor,
+  PAGE_URL,
+  requireScreen,
+} from './helpers/dead-load-page'
 
 /*
  * Оверлей скрипта «мёртвая первая загрузка» (позиция, шрифт, палитра ai.pushka.biz — те же хелперы, что у экрана
@@ -18,7 +27,7 @@ describe('оверлей', () => {
   ])('%s: fixed на весь экран поверх всего (z-index 2147483647), шрифт семейства ai.pushka.biz', (_name, url) => {
     const page = createPage({ url })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     const root = requireScreen(page)
     expect(root.style.position).toBe('fixed')
     expect(root.style.zIndex).toBe('2147483647')
@@ -29,7 +38,7 @@ describe('оверлей', () => {
   it('<body> ещё нет (сбой пришёл, пока парсится head) → оверлей в <html>, а не потерян', () => {
     const page = createPage({ noBody: true })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(requireScreen(page).parentElement).toBe(page.document.documentElement)
   })
 
@@ -41,7 +50,7 @@ describe('оверлей', () => {
   ] as const)('палитра ai.pushka.biz: %s', (_name, options, palette) => {
     const page = createPage({ ...options, url: 'https://app.example.com/a?sdg-retry=chunk' })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     const root = requireScreen(page)
     expect(root.style.backgroundColor).toBe(normalizedColor(page, palette.bg))
     expect(root.querySelector('button')?.style.backgroundColor).toBe(normalizedColor(page, palette.accent))

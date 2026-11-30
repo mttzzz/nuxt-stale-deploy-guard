@@ -1,7 +1,15 @@
 /*
- * Регекс-паттерны для известных stale-chunk ошибок (async-component / dynamic-import,
- * упавшие из-за того, что чанк удалён после деплоя). Шарятся между chunk-reload guard'ом
- * и Sentry-фильтром (sub-export `/sentry`).
+ * Регекс-паттерны ошибок ЗАГРУЗКИ чанка (async-component / dynamic-import / стиль маршрута), упавшей из-за того,
+ * что чанк удалён после деплоя, не дошёл по сети или отдан не тем. Шарятся между chunk-reload guard'ом, Sentry-фильтром
+ * (sub-export `/sentry`) и inline-скриптом `dead-load.ts` (его текст собирается из `source` + `flags` этих паттернов).
+ *
+ * Граница, ради которой список закрытый: ошибка ИСПОЛНЕНИЯ загруженного модуля (TypeError в теле чанка — shiki в
+ * Safari 17.5, `.bytes is not a function`, Sentry AI-PUSHKA-BIZ-8Q) под эти паттерны не попадает и guard'ом не
+ * обрабатывается: ни `preventDefault`, ни пробы, ни reload, ни автоповтор страницы — настоящая ошибка идёт дальше, в Vue
+ * и Sentry. Vite шлёт обе в одно событие `vite:preloadError`, различить их можно только по тексту.
+ *
+ * `Unable to preload CSS` — сбой `<link rel="stylesheet">` у Vite-хелпера `__vitePreload` («Unable to preload CSS for
+ * <url>»): без него CSS-сбой перестал бы считаться сбоем загрузки, когда `vite:preloadError` стал фильтроваться.
  */
 
 export const STALE_CHUNK_PATTERNS: readonly RegExp[] = [
@@ -9,6 +17,7 @@ export const STALE_CHUNK_PATTERNS: readonly RegExp[] = [
   /Failed to fetch dynamically imported module/iu,
   /error loading dynamically imported module/iu,
   /Importing a module script failed/iu,
+  /Unable to preload CSS/iu,
 ] as const
 
 export function isStaleChunkMessage(message: string): boolean {

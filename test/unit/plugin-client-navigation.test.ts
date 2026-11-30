@@ -57,7 +57,7 @@ describe('plugin.client — переход, упавший на чанке', () 
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(nuxtStub.reload).toHaveBeenCalledExactlyOnceWith({
-      path: '/updates?tab=all',
+      path: '/updates?tab=all&sdg-retry=chunk',
       force: true,
       persistState: true,
     })
@@ -71,7 +71,11 @@ describe('plugin.client — переход, упавший на чанке', () 
 
     failNavigation(resolveError, '/updates')
 
-    expect(nuxtStub.reload).toHaveBeenCalledExactlyOnceWith({ path: '/app/updates', force: true, persistState: true })
+    expect(nuxtStub.reload).toHaveBeenCalledExactlyOnceWith({
+      path: '/app/updates?sdg-retry=chunk',
+      force: true,
+      persistState: true,
+    })
   })
 
   it('переход упал не на чанке — плагин его не трогает', () => {

@@ -1,3 +1,4 @@
+import { withRetryMarker } from './retry-marker'
 import { isStaleChunkError } from './stale-chunk'
 
 /*
@@ -32,6 +33,9 @@ import { isStaleChunkError } from './stale-chunk'
  *     `chunkErrors` этой ошибки не знают. Без reload ссылка мертва до F5 (Sentry AI-PUSHKA-BIZ-8Q, 05.11.2026: VPN
  *     оборвал prefetch чанка, `not-stale`, и переход по этой ссылке в той же вкладке уже не открылся бы). Cooldown и
  *     circuit breaker — общие с верификацией; идущая верификация того же сбоя после этого reload вердикт не выносит.
+ *     К цели добавляется маркер `sdg-retry=chunk` (`withRetryMarker`, прочие query и hash на месте): страница идёт
+ *     ВТОРЫМ путём — сервер отдаёт её с ассетами с собственного origin, если задан `app.cdnURL` (`origin-fallback.ts`).
+ *     Маркер — и признак «автоповтор потрачен»: повторный сбой до монтирования покажет экран «не загрузилась».
  *   - Cooldown (10s) + verifyInFlight защищают от параллельных вызовов/race'ов. Cooldown, начатый ЭТОЙ
  *     страницей, событий не шлёт: reload уже вызван, вкладка доживает до выгрузки (навигация не мгновенна),
  *     и хвостовые ошибки чанков в этом окне — ещё старая страница. Иначе каждая устаревшая вкладка на
@@ -44,8 +48,8 @@ import { isStaleChunkError } from './stale-chunk'
  *     (error-boundary, Sentry) узнал, что вкладка осталась без reload'а.
  *   - Область: guard ведёт сбои ПОСЛЕ `app:mounted`. Сбои ДО монтирования (первая загрузка страницы) клиентский
  *     плагин отдаёт inline-скрипту `dead-load.ts` через мост `dead-load-bridge.ts`: он без HEAD-проб повторяет
- *     страницу с маркером `sdg-retry`, а на втором сбое показывает экран и шлёт `retry-failed` (см. ниже).
- *     Нет моста (dev, старый HTML) — guard ведёт и их, как раньше.
+ *     страницу с маркером `sdg-retry` (вторым путём, через origin, если задан cdnURL), а на втором сбое показывает
+ *     экран и шлёт `retry-failed` (см. ниже). Нет моста (dev, старый HTML) — guard ведёт и их, как раньше.
  */
 
 export const CHUNK_RELOAD_COOLDOWN_KEY = 'chunk-reload:last-reload-at'
@@ -423,7 +427,7 @@ export function createChunkReloadGuard(deps: ChunkReloadDeps): ChunkReloadGuard 
       })
       return
     }
-    requestReload(target)
+    requestReload(withRetryMarker(target, 'chunk'))
   }
 
   return {

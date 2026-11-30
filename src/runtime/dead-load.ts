@@ -2,6 +2,7 @@ import { CHUNK_RELOAD_COOLDOWN_KEY, CHUNK_RELOAD_COOLDOWN_MS } from './chunk-rel
 import { buildInlineScreenHelpers, type InlineScreenConfig } from './inline-screen'
 import { LOAD_SCAN_HELPERS } from './load-scan'
 import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from './screen-config'
+import { STALE_CHUNK_PATTERNS } from './stale-chunk'
 
 /*
  * Inline-скрипт «мёртвая первая загрузка»: сбой чанка/entry ДО `app:mounted` (Sentry KP-MODMB-COM-1H). Модуль
@@ -21,7 +22,11 @@ import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from './screen-config'
  *   1. Область: только сбои ДО `app:mounted` («pre-mount»). После монтирования клиентский плагин возвращается
  *      к прежнему поведению (verify-before-reload с HEAD-пробами и событиями not-stale / circuit-breaker /
  *      cooldown / no-build-id).
- *   2. Триггеры pre-mount: (a) событие window `vite:preloadError` → kind `chunk`, `error` = его `payload`;
+ *   2. Триггеры pre-mount: (a) событие window `vite:preloadError` → kind `chunk`, `error` = его `payload`, но ТОЛЬКО
+ *      для сбоя ЗАГРУЗКИ: payload обязан подойти под `STALE_CHUNK_PATTERNS` (stale-chunk.ts; их `source` и `flags`
+ *      вшиты в текст скрипта, равенство держит тест). Ошибка ИСПОЛНЕНИЯ загруженного модуля (TypeError в теле чанка:
+ *      Safari 17.5, shiki, Sentry AI-PUSHKA-BIZ-8Q) и событие без payload пропускаются — ни повтора, ни экрана, ни
+ *      `fail`: перезагрузка такую ошибку не лечит, а настоящая должна дойти до Vue и Sentry;
  *      (c) `error`, пойманное на window в фазе capture, чьё событие цель — `<script type="module" src>` →
  *      kind `entry`, `url` = `src` (`error` у такого события нет: оно ошибки не несёт; `<link>` —
  *      modulepreload/stylesheet — игнорируются); (b) клиентский плагин зовёт `fail('chunk', error)` из хуков
@@ -32,7 +37,10 @@ import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from './screen-config'
  *   4. Защита от петли — маркер `sdg-retry` в query текущего URL (значение `chunk` | `entry` — kind сбоя; по
  *      нему считаются успешные повторы в логах шлюза). Первый pre-mount сбой на URL БЕЗ маркера → оверлей
  *      «Загружаем страницу…» (`data-sdg-state="loading"`) → `location.replace` на тот же URL + `sdg-retry=<kind>`
- *      (путь, прочие параметры и hash сохраняются; смена URL заодно обходит HTTP-кеш устаревшего HTML).
+ *      (путь, прочие параметры и hash сохраняются; смена URL заодно обходит HTTP-кеш устаревшего HTML). Повтор идёт
+ *      ВТОРЫМ путём: если задан runtime `app.cdnURL`, сервер на документ с маркером отвечает страницей, где ассеты
+ *      сборки лежат на собственном origin, а не на CDN (`server/plugin.ts`, `origin-fallback.ts`), — сбой пути до CDN,
+ *      из-за которого страница не загрузилась, повтор уже не затрагивает.
  *      Сбой на URL, где маркер УЖЕ есть (любое значение), → экран «Страница не загрузилась»
  *      (`data-sdg-state="failed"`), без перезагрузки. Кнопка «Обновить» — `location.reload()`: маркер остаётся,
  *      одно нажатие = одна попытка. Если `location.replace` недоступен (бросает), скрипт сразу идёт на экран
@@ -44,8 +52,9 @@ import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from './screen-config'
  *      открыл guard», её автоповтор уже потрачен — сбой идёт сразу на экран «не загрузилась» с `retry-failed`, а
  *      не на второй reload через долю секунды после первого (e2e ai.pushka.biz 35: «ровно один reload»). Штамп
  *      отсутствует, не число, старше cooldown'а или sessionStorage недоступен (SecurityError в WebView) —
- *      автоповтор как обычно. Экран на таком адресе показан БЕЗ маркера `sdg-retry`: «Обновить» — обычная
- *      перезагрузка, а следующая загрузка идёт по правилам первой.
+ *      автоповтор как обычно. Экран на таком адресе показан БЕЗ маркера `sdg-retry`, если reload был вердиктом
+ *      проб: «Обновить» — обычная перезагрузка, а следующая загрузка идёт по правилам первой. Reload упавшего
+ *      перехода несёт маркер сам (`sdg-retry=chunk`, `withRetryMarker`): такой адрес — уже «автоповтор потрачен».
  *   5. Событие `app:chunk-reload-blocked` с `RetryFailedBlockedDetail`
  *      (`{ reason: 'retry-failed', kind, error?, url? }`, контракт — chunk-reload-guard.ts) — ровно один раз
  *      за загрузку страницы, при достижении экрана «не загрузилась». Для первого (автоповторяемого) сбоя
@@ -134,12 +143,17 @@ const DEFAULT_CONFIG: InlineScreenConfig = {
   loadTimeoutMs: DEFAULT_LOAD_TIMEOUT_MS,
 }
 
+/* Шаблоны сбоя загрузки чанка для текста скрипта: пары [source, flags] из `STALE_CHUNK_PATTERNS`. Скрипт собирает из
+   них RegExp сам: литерал с флагом `u` — синтаксическая ошибка в браузере без ES2015 и убил бы весь скрипт. */
+const STALE_PATTERNS_LITERAL = JSON.stringify(STALE_CHUNK_PATTERNS.map((pattern) => [pattern.source, pattern.flags]))
+
 /** Текст inline-скрипта «мёртвая первая загрузка» с палитрой, текстами и таймаутом watchdog'а проекта. */
 export function buildDeadLoadScript(config: InlineScreenConfig = DEFAULT_CONFIG): string {
   return String.raw`(function () {
 ${buildInlineScreenHelpers(config)}
 ${LOAD_SCAN_HELPERS}
   var MARKER = 'sdg-retry';
+  var STALE_PATTERNS = ${STALE_PATTERNS_LITERAL};
   var COOLDOWN_KEY = ${JSON.stringify(CHUNK_RELOAD_COOLDOWN_KEY)};
   var COOLDOWN_MS = ${String(CHUNK_RELOAD_COOLDOWN_MS)};
   var SSR_ATTR = 'data-sdg-ssr';
@@ -335,6 +349,33 @@ ${LOAD_SCAN_HELPERS}
     }
   }
 
+  function messageOf(value) {
+    try {
+      if (typeof value === 'string') {
+        return value;
+      }
+      return value && typeof value.message === 'string' ? value.message : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function isLoadFailure(value) {
+    var message = messageOf(value);
+    for (var i = 0; i < STALE_PATTERNS.length; i++) {
+      var regexp;
+      try {
+        regexp = new RegExp(STALE_PATTERNS[i][0], STALE_PATTERNS[i][1]);
+      } catch (e) {
+        regexp = new RegExp(STALE_PATTERNS[i][0], STALE_PATTERNS[i][1].replace('u', ''));
+      }
+      if (regexp.test(message)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function fail(kind, error, url) {
     if (handled || mounted || shared.takenOver) {
       return;
@@ -370,7 +411,10 @@ ${LOAD_SCAN_HELPERS}
   }
 
   win.addEventListener('vite:preloadError', function (event) {
-    fail('chunk', event ? event.payload : undefined);
+    var payload = event ? event.payload : undefined;
+    if (isLoadFailure(payload)) {
+      fail('chunk', payload);
+    }
   });
   win.addEventListener(
     'error',

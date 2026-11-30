@@ -29,7 +29,7 @@ describe('handleFailedNavigation — переход упал на чанке', (
 
     guard.handleFailedNavigation(error, '/updates?tab=all#top')
 
-    expect(reload).toHaveBeenCalledExactlyOnceWith('/updates?tab=all#top')
+    expect(reload).toHaveBeenCalledExactlyOnceWith('/updates?tab=all&sdg-retry=chunk#top')
     expect(fetchServerBuildId).not.toHaveBeenCalled()
     expect(dispatchBlocked).not.toHaveBeenCalled()
     expect(storage.getItem(CHUNK_RELOAD_COOLDOWN_KEY)).not.toBeNull()
@@ -86,7 +86,7 @@ describe('handleFailedNavigation — переход упал на чанке', (
     guard.handleFailedNavigation(resolveError, '/updates')
     guard.handleFailedNavigation(resolveError, '/profile')
 
-    expect(reload).toHaveBeenCalledExactlyOnceWith('/updates')
+    expect(reload).toHaveBeenCalledExactlyOnceWith('/updates?sdg-retry=chunk')
     expect(dispatchBlocked).not.toHaveBeenCalled()
   })
 
@@ -99,8 +99,35 @@ describe('handleFailedNavigation — переход упал на чанке', (
     nowSpy.mockReturnValue(start + 11_000)
     guard.handleFailedNavigation(resolveError, '/updates')
 
-    expect(reload.mock.calls).toEqual([['/updates'], ['/updates']])
+    expect(reload.mock.calls).toEqual([['/updates?sdg-retry=chunk'], ['/updates?sdg-retry=chunk']])
     expect(dispatchBlocked).not.toHaveBeenCalled()
+  })
+})
+
+/*
+ * Reload упавшего перехода идёт на цель С маркером `sdg-retry=chunk`: сервер отдаёт такой документ вторым путём — с
+ * ассетами с собственного origin, если задан `app.cdnURL` (origin-fallback.ts). Прочие query и hash цели остаются,
+ * уже имеющийся маркер не дублируется. Маркер — и признак «автоповтор потрачен» для inline-скрипта dead-load.ts.
+ */
+describe('handleFailedNavigation — маркер повтора на цели reload', () => {
+  it.each([
+    ['без query и hash', '/updates', '/updates?sdg-retry=chunk'],
+    ['query остаётся, маркер — в конце query', '/updates?tab=all', '/updates?tab=all&sdg-retry=chunk'],
+    ['hash остаётся ПОСЛЕ маркера', '/updates#top', '/updates?sdg-retry=chunk#top'],
+    ['query и hash', '/updates?tab=all&page=2#top', '/updates?tab=all&page=2&sdg-retry=chunk#top'],
+    ['baseURL в пути', '/app/updates?x=1', '/app/updates?x=1&sdg-retry=chunk'],
+    ['пустой query («?» без параметров)', '/updates?', '/updates?sdg-retry=chunk'],
+    ['«?» в hash — не query', '/updates#/x?y=1', '/updates?sdg-retry=chunk#/x?y=1'],
+    ['похожий ключ — не маркер', '/updates?x-sdg-retry=1', '/updates?x-sdg-retry=1&sdg-retry=chunk'],
+    ['маркер уже есть — не дублируется, значение не меняется', '/updates?sdg-retry=entry&x=1#top', null],
+    ['маркер без значения — тоже маркер', '/updates?x=1&sdg-retry', null],
+    ['маркер только в hash — не маркер', '/updates#/x?sdg-retry=chunk', '/updates?sdg-retry=chunk#/x?sdg-retry=chunk'],
+  ])('%s', (_name, target, expected) => {
+    const { guard, reload } = setup()
+
+    guard.handleFailedNavigation(resolveError, target)
+
+    expect(reload).toHaveBeenCalledExactlyOnceWith(expected ?? target)
   })
 })
 
@@ -117,7 +144,7 @@ describe('handleFailedNavigation и реактивная верификация 
     await verifying
 
     expect(fetchServerBuildId).toHaveBeenCalled()
-    expect(reload).toHaveBeenCalledExactlyOnceWith('/updates')
+    expect(reload).toHaveBeenCalledExactlyOnceWith('/updates?sdg-retry=chunk')
     expect(dispatchBlocked).not.toHaveBeenCalled()
   })
 

@@ -52,6 +52,11 @@ jobs:
       - name: Prepare
         run: bun run dev:prepare
 
+      # Браузерные e2e второго пути (test/e2e/origin-fallback-spa.test.ts) идут в настоящем Chromium через Playwright:
+      # build браузера привязан к версии playwright-core из bun.lock.
+      - name: Chromium для e2e
+        run: bunx playwright-core install --with-deps chromium
+
       - name: Test
         run: bun run test
 

@@ -49,16 +49,37 @@ describe('до app:mounted с мостом: каждый канал сдаёт �
     expect(nuxtStub.reload).not.toHaveBeenCalled()
   })
 
-  it('vite:preloadError без payload → fail("chunk") с пустой ошибкой', () => {
+  it('vite:preloadError без payload: классифицировать нечего — мост молчит, событие не гасится', () => {
     const bridge = createBridge()
     install()
-    globalThis.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    expect(bridge.fail).toHaveBeenCalledOnce()
-    expect(bridge.fail.mock.calls[0]?.[0]).toBe('chunk')
-    expect(bridge.fail.mock.calls[0]?.[1]).toBeUndefined()
+    const event = new Event('vite:preloadError', { cancelable: true })
+    globalThis.dispatchEvent(event)
+    expect(bridge.fail).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
   })
 
-  it('app:chunkError → error из { error }; как и раньше, без фильтра по тексту', () => {
+  it('vite:preloadError с ошибкой ИСПОЛНЕНИЯ модуля (Safari 17.5, shiki) → мост, пробы и guard молчат, событие не гасится', () => {
+    const bridge = createBridge()
+    const probe = stubServerBuildId('build-b')
+    const { blocked } = install()
+    const event = preloadError(new TypeError('e.bytes is not a function'))
+    expect(bridge.fail).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+    expect(probe).not.toHaveBeenCalled()
+    expect(blocked).toEqual([])
+    expect(nuxtStub.reload).not.toHaveBeenCalled()
+  })
+
+  it('app:chunkError с ошибкой исполнения модуля → мост молчит (Nuxt шлёт в хук тот же payload, что и vite:preloadError)', () => {
+    const bridge = createBridge()
+    const { callHook, blocked } = install()
+    callHook('app:chunkError', { error: new TypeError('e.bytes is not a function') })
+    callHook('app:chunkError', { error: undefined })
+    expect(bridge.fail).not.toHaveBeenCalled()
+    expect(blocked).toEqual([])
+  })
+
+  it('app:chunkError → error из { error }: сбой загрузки — и сеть, и CSS', () => {
     const bridge = createBridge()
     const { callHook } = install()
     callHook('app:chunkError', { error: chunkError })

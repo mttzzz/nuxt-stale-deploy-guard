@@ -7,6 +7,7 @@ import {
   createPage,
   ENTRY_URL,
   expectNothingHappened,
+  LOAD_ERROR,
   PAGE_URL,
   requireScreen,
   type Page,
@@ -127,7 +128,7 @@ describe('SSR-документ — сбой чанка или entry до мон�
     page.run()
     expect(bridgeOf(page).handled()).toBe(false)
 
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(bridgeOf(page).handled()).toBe(true)
 
     bridgeOf(page).mounted()
@@ -139,7 +140,7 @@ describe('SSR-документ — сбой чанка или entry до мон�
     const page = createPage({ ssr: true })
     page.run()
     bridgeOf(page).mounted()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expectNothingHappened(page)
     expect(bridgeOf(page).handled()).toBe(false)
   })
@@ -147,7 +148,7 @@ describe('SSR-документ — сбой чанка или entry до мон�
   it('тот же сбой на документе без метки: оверлей «Загружаем страницу…» и replace — метка и есть переключатель', () => {
     const page = createPage()
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
     expect(requireScreen(page).dataset.sdgState).toBe('loading')
     expect(page.replace).toHaveBeenCalledOnce()
   })
@@ -299,7 +300,7 @@ describe('метка читается один раз, при старте ск�
     page.run()
 
     page.document.documentElement.removeAttribute(SSR_MARKER_ATTR)
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     expectNothingHappened(page)
   })
@@ -309,7 +310,7 @@ describe('метка читается один раз, при старте ск�
     page.run()
 
     page.document.documentElement.setAttribute(SSR_MARKER_ATTR, '')
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     expect(page.replace).toHaveBeenCalledOnce()
     expect(requireScreen(page).dataset.sdgState).toBe('loading')
@@ -320,7 +321,7 @@ describe('метка читается один раз, при старте ск�
     page.document.documentElement.setAttribute(SSR_MARKER_ATTR, '1')
     page.run()
 
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     expectNothingHappened(page)
   })
@@ -330,7 +331,7 @@ describe('метка читается один раз, при старте ск�
     page.document.body.setAttribute(SSR_MARKER_ATTR, '')
     page.run()
 
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     expect(page.replace).toHaveBeenCalledOnce()
   })

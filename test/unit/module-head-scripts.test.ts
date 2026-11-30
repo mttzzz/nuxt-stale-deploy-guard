@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { DEAD_LOAD_SCRIPT, DEAD_LOAD_SCRIPT_KEY, DEAD_LOAD_SCRIPT_PRIORITY } from '../../src/runtime/dead-load'
 import { IMPORTMAP_CHECK_SCRIPT, IMPORTMAP_CHECK_SCRIPT_KEY } from '../../src/runtime/importmap-check'
-import { closePages, createPage } from './helpers/dead-load-page'
+import { closePages, createPage, LOAD_ERROR } from './helpers/dead-load-page'
 
 /*
  * Как модуль кладёт inline-скрипты первой загрузки в `app.head.script` — на настоящем Nuxt (loadNuxt поднимает
@@ -118,7 +118,7 @@ describe('модуль — опции проекта в inline-скриптах'
 
     const page = createPage({ url: 'https://app.example.com/a?sdg-retry=chunk', script })
     page.run()
-    page.preloadError(new Error('boom'))
+    page.preloadError(LOAD_ERROR)
 
     const root = page.document.querySelector<HTMLElement>('[data-sdg-dead-load]')
     const probe = page.document.createElement('div')

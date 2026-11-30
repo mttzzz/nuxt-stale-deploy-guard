@@ -2,6 +2,7 @@ import { CHUNK_RELOAD_COOLDOWN_KEY, CHUNK_RELOAD_COOLDOWN_MS } from "./chunk-rel
 import { buildInlineScreenHelpers } from "./inline-screen.js";
 import { LOAD_SCAN_HELPERS } from "./load-scan.js";
 import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from "./screen-config.js";
+import { STALE_CHUNK_PATTERNS } from "./stale-chunk.js";
 export const DEAD_LOAD_SCRIPT_KEY = "stale-deploy-guard-dead-load";
 export const DEAD_LOAD_SCRIPT_PRIORITY = -1;
 export const DEFAULT_LOAD_TIMEOUT_MS = 45e3;
@@ -10,11 +11,13 @@ const DEFAULT_CONFIG = {
   texts: DEFAULT_SCREEN_TEXTS,
   loadTimeoutMs: DEFAULT_LOAD_TIMEOUT_MS
 };
+const STALE_PATTERNS_LITERAL = JSON.stringify(STALE_CHUNK_PATTERNS.map((pattern) => [pattern.source, pattern.flags]));
 export function buildDeadLoadScript(config = DEFAULT_CONFIG) {
   return String.raw`(function () {
 ${buildInlineScreenHelpers(config)}
 ${LOAD_SCAN_HELPERS}
   var MARKER = 'sdg-retry';
+  var STALE_PATTERNS = ${STALE_PATTERNS_LITERAL};
   var COOLDOWN_KEY = ${JSON.stringify(CHUNK_RELOAD_COOLDOWN_KEY)};
   var COOLDOWN_MS = ${String(CHUNK_RELOAD_COOLDOWN_MS)};
   var SSR_ATTR = 'data-sdg-ssr';
@@ -210,6 +213,33 @@ ${LOAD_SCAN_HELPERS}
     }
   }
 
+  function messageOf(value) {
+    try {
+      if (typeof value === 'string') {
+        return value;
+      }
+      return value && typeof value.message === 'string' ? value.message : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function isLoadFailure(value) {
+    var message = messageOf(value);
+    for (var i = 0; i < STALE_PATTERNS.length; i++) {
+      var regexp;
+      try {
+        regexp = new RegExp(STALE_PATTERNS[i][0], STALE_PATTERNS[i][1]);
+      } catch (e) {
+        regexp = new RegExp(STALE_PATTERNS[i][0], STALE_PATTERNS[i][1].replace('u', ''));
+      }
+      if (regexp.test(message)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function fail(kind, error, url) {
     if (handled || mounted || shared.takenOver) {
       return;
@@ -245,7 +275,10 @@ ${LOAD_SCAN_HELPERS}
   }
 
   win.addEventListener('vite:preloadError', function (event) {
-    fail('chunk', event ? event.payload : undefined);
+    var payload = event ? event.payload : undefined;
+    if (isLoadFailure(payload)) {
+      fail('chunk', payload);
+    }
   });
   win.addEventListener(
     'error',
