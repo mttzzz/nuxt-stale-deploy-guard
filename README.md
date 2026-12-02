@@ -98,6 +98,10 @@ event-shape, имеющим `breadcrumbs`.
   с кнопкой и событие `retry-failed` (см. «Мёртвая первая загрузка» ниже). Автоповтор один на цепочку сбоя: если
   страницу только что (cooldown guard'а, 10 с) открыл reload самого guard'а, повтора нет — сразу экран. Если задан
   runtime `app.cdnURL`, повтор идёт вторым путём — с ассетами с собственного origin (см. «Второй путь»).
+- Остановленную загрузку (с 1.1.0: «Стоп», Esc, `window.stop()` или браузер оборвали загрузку документа, когда
+  entry уже пришёл, но не исполнился — `readyState` `complete` без `DOMContentLoaded`, вкладка мертва без единой ошибки)
+  повторяет один раз с маркером `sdg-retry=stopped` — в момент, когда вкладка становится видимой (см. «Остановленная
+  загрузка»).
 - После монтирования ловит `vite:preloadError`, `app:chunkError`, `vue:error`, `unhandledrejection`, `error` →
   серия HEAD-проб на текущий путь (4 через 400 мс, cache-buster `sdg-probe`) → если ХОТЬ ОДНА
   увидела чужой build-id → reload через `reloadNuxtApp`. Reload только по доказательству, что
@@ -269,7 +273,8 @@ verify-before-reload, reload упавшего перехода на цель, с
 
 Ошибки `<link>` (modulepreload, stylesheet) игнорируются. HEAD-проб нет: скрипт реагирует сразу.
 
-Защита от петли — маркер `sdg-retry` в query URL (значение `chunk` или `entry` — что не загрузилось):
+Защита от петли — маркер `sdg-retry` в query URL (значение `chunk` или `entry` — что не загрузилось; `stopped` — повтор
+остановленной загрузки, см. «Остановленная загрузка»):
 
 1. Сбой на URL БЕЗ маркера (и вкладку не перезагружал guard, см. п. 3) → оверлей «Загружаем страницу…»
    (`data-sdg-state="loading"`) и `location.replace` на тот же URL + `sdg-retry=<kind>`: путь, прочие query и hash
@@ -334,6 +339,45 @@ kubernetes.container_name:=envoy "x-envoy-origin-path":~"sdg-retry=" | extract_r
 - `router.replace` после монтирования меняет `route.query`: код, следящий за ним (`watch`, `useFetch({ watch })`),
   увидит одно изменение, а route middleware и хуки `page:start`/`page:finish` отработают для этой навигации ещё раз.
 
+## Остановленная загрузка: повтор, когда вкладку открыли
+
+Проблема (Sentry KP-MODMB-COM-1N, 02.12.2026). Edge 158 открыл карточку в фоновой вкладке: HTML и все 42 скрипта и стиля
+пришли за 0,25 с, а приложение так и не стартовало — ни одного запроса к API, ни ошибки. Через 1 ч 52 мин человек
+переключился на вкладку, увидел мёртвую страницу, а watchdog через 30 с видимого времени прислал «сбой при старте»:
+`readyState: 'complete'`, зависших ресурсов нет, `errors: []`. Это отпечаток **остановленной загрузки**: загрузку
+документа оборвали (кнопка «Стоп», Esc, `window.stop()`, сам браузер или расширение) после inline-скрипта из head, но до
+запуска entry. Парсер прерван, `readyState` сразу становится `complete` (событие `readystatechange` приходит),
+`DOMContentLoaded` и `load` не приходят никогда, а deferred `<script type="module">` entry не исполняется — хотя файл
+уже загружен. Ни одного сбоя загрузки, ни одной ошибки: прежние пункты «Мёртвой первой загрузки» такую вкладку не
+видели. Проверено в Chromium 156, Chrome 158 и Chromium 159 (e2e `test/e2e/stopped-load-spa.test.ts`): остановка
+посреди разбора даёт только `readystatechange` → `complete`, остановка документа, который ждал модули, — `interactive`,
+затем `complete`.
+
+С 1.1.0 inline-скрипт «страница не загрузилась» повторяет такую страницу **один раз**:
+
+- **Признак** — `readystatechange` с `complete`, перед которым не было `DOMContentLoaded`.
+- **Когда** — в момент, когда вкладка **становится** видимой (`visibilitychange` → видима, или `pageshow` из bfcache):
+  `location.replace` на тот же URL + `sdg-retry=stopped` (путь, прочие query и hash на месте) и оверлей «Загружаем
+  страницу…». Не сразу: на видимой вкладке «Стоп» мог нажать сам человек, и перезагрузка поперёк его действия была
+  бы чужой волей. Такая вкладка повторится, когда он уйдёт с неё и вернётся; до тех пор её видит watchdog.
+- **Не повторяется**: после `app:mounted`, после уже обработанного сбоя (автоповтор `chunk`/`entry`, экран «не
+  загрузилась»), на экране «браузер без import maps» (он сам зовёт `window.stop()`), на URL с маркером `sdg-retry`
+  (автоповтор потрачен), если страницу только что открыл reload guard'а (штамп cooldown'а, как в п. 3 выше), на
+  SSR-документе (содержимое читается без JS) и на **уходящем** документе. Навигация, начатая из страницы
+  (`location.href = …`), в Chromium обрывает загрузку старого документа сразу: он получает `beforeunload`, затем
+  `readystatechange` → `complete` без `DOMContentLoaded` и живёт ещё до прихода нового документа. Поэтому
+  `beforeunload` и `pagehide` помечают документ уходящим, а `pageshow` из bfcache пометку снимает.
+- `location.replace` бросил — документ не считается пережившим сбой, оверлея нет, watchdog отчитается как обычно.
+- Слушатели (`readystatechange`, `visibilitychange`, `beforeunload`, `pagehide`, `pageshow`) снимаются на
+  `app:mounted` и после повтора: работающее приложение их не несёт. `DOMContentLoaded` скрипт слушает всегда — флаг нужен
+  отчёту watchdog'а.
+
+Повтор ничего не сообщает (как и первый автоповтор сбоя): его видно по `sdg-retry=stopped` в логах шлюза (запрос выше,
+`kind` — `stopped`). Если повтора не было (маркер, штамп, вкладка видима с момента остановки), отчёт watchdog'а несёт
+`domContentLoaded: false` при `readyState: 'complete'` — так он отличается от зависшего старта (см. «Watchdog»).
+Документ-повтор при заданном `app.cdnURL` идёт вторым путём, как и любой документ с маркером: остановленную загрузку
+мог вызвать и зависший CDN, на который человек нажал «Стоп».
+
 ## Второй путь: документ, переживший сбой CDN
 
 Проблема (Sentry AI-PUSHKA-BIZ-8Q, 9P). Приложение отдаёт ассеты сборки (`/_nuxt/`) с CDN (runtime `app.cdnURL`), а HTML
@@ -374,11 +418,12 @@ HTML-документа с маркером `sdg-retry` в query (любое з�
 
 **Триггеры** — любой повтор страницы, у которого в URL оказывается маркер:
 
-| Источник                                                                                       | Маркер                                                                           |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| автоповтор inline-скрипта «мёртвая первая загрузка» (сбой чанка/entry до `app:mounted`)        | `sdg-retry=chunk` или `sdg-retry=entry` — ставит скрипт                          |
-| кнопка «Обновить» на экране «Страница не загрузилась»                                          | маркер уже в URL: `location.reload()` его не убирает                             |
-| reload guard'а после упавшего перехода (`handleFailedNavigation`: чанк маршрута не загрузился) | `sdg-retry=chunk` к цели; прочие query и hash на месте, имеющийся не дублируется |
+| Источник                                                                                              | Маркер                                                                           |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| автоповтор inline-скрипта «мёртвая первая загрузка» (сбой чанка/entry до `app:mounted`)               | `sdg-retry=chunk` или `sdg-retry=entry` — ставит скрипт                          |
+| повтор остановленной загрузки, когда вкладку открыли (`readyState` `complete` без `DOMContentLoaded`) | `sdg-retry=stopped` — ставит скрипт                                              |
+| кнопка «Обновить» на экране «Страница не загрузилась»                                                 | маркер уже в URL: `location.reload()` его не убирает                             |
+| reload guard'а после упавшего перехода (`handleFailedNavigation`: чанк маршрута не загрузился)        | `sdg-retry=chunk` к цели; прочие query и hash на месте, имеющийся не дублируется |
 
 Не триггеры: reload по доказанному чужому build-id (`verifyAndReload`, poll) — страница уходит на свежую сборку, и
 путь до CDN тут ни при чём; сбой prefetch чанка без перехода — вкладка жива, нужен только вердикт проб.
@@ -575,24 +620,25 @@ window.dispatchEvent(new CustomEvent('app:load-timeout', { detail }))
 
 ### `detail`
 
-| Поле            | Тип                                      | Что это                                                                                                  |
-| --------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `reason`        | `'load-timeout'`                         | всегда                                                                                                   |
-| `timeoutMs`     | `number`                                 | порог видимого ожидания (опция `loadTimeoutMs`)                                                          |
-| `visibleMs`     | `number`                                 | сколько видимого времени накопилось к отчёту (не меньше `timeoutMs`)                                     |
-| `hiddenMs`      | `number`                                 | `max(0, elapsedMs - visibleMs)`: сколько вкладка была скрыта, заморожена или спала                       |
-| `elapsedMs`     | `number`                                 | сколько прошло по часам (`Date.now()`) с исполнения скрипта                                              |
-| `url`           | `string`                                 | адрес страницы                                                                                           |
-| `kind`          | `'chunk' \| 'entry'` (необязат.)         | что не загрузилось, если скрипт к тому времени уже видел сбой                                            |
-| `stage`         | `'network' \| 'boot'`                    | где застряла загрузка (правила ниже)                                                                     |
-| `host`          | `string` (только при `network`)          | хост первого зависшего ресурса; зависших нет (документ ещё стримится) — `location.host`                  |
-| `readyState`    | `string`                                 | `document.readyState` на момент отчёта                                                                   |
-| `online`        | `boolean`                                | `navigator.onLine` (`true`, если свойства нет)                                                           |
-| `pending`       | `string[]`                               | до 5 зависших критичных ресурсов в порядке документа, каждый `host + pathname` (без query и hash), ≤ 120 |
-| `pendingCount`  | `number`                                 | сколько зависших ресурсов всего                                                                          |
-| `criticalCount` | `number`                                 | сколько критичных ресурсов в документе                                                                   |
-| `vueMounted`    | `boolean`                                | в документе есть `[data-v-app]`: Vue смонтирован, но плагин guard так и не вызвал `mounted()`            |
-| `errors`        | `{ message: string; source?: string }[]` | первые три ошибки до монтирования (см. ниже)                                                             |
+| Поле               | Тип                                      | Что это                                                                                                           |
+| ------------------ | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `reason`           | `'load-timeout'`                         | всегда                                                                                                            |
+| `timeoutMs`        | `number`                                 | порог видимого ожидания (опция `loadTimeoutMs`)                                                                   |
+| `visibleMs`        | `number`                                 | сколько видимого времени накопилось к отчёту (не меньше `timeoutMs`)                                              |
+| `hiddenMs`         | `number`                                 | `max(0, elapsedMs - visibleMs)`: сколько вкладка была скрыта, заморожена или спала                                |
+| `elapsedMs`        | `number`                                 | сколько прошло по часам (`Date.now()`) с исполнения скрипта                                                       |
+| `url`              | `string`                                 | адрес страницы                                                                                                    |
+| `kind`             | `'chunk' \| 'entry'` (необязат.)         | что не загрузилось, если скрипт к тому времени уже видел сбой                                                     |
+| `stage`            | `'network' \| 'boot'`                    | где застряла загрузка (правила ниже)                                                                              |
+| `host`             | `string` (только при `network`)          | хост первого зависшего ресурса; зависших нет (документ ещё стримится) — `location.host`                           |
+| `readyState`       | `string`                                 | `document.readyState` на момент отчёта                                                                            |
+| `online`           | `boolean`                                | `navigator.onLine` (`true`, если свойства нет)                                                                    |
+| `pending`          | `string[]`                               | до 5 зависших критичных ресурсов в порядке документа, каждый `host + pathname` (без query и hash), ≤ 120          |
+| `pendingCount`     | `number`                                 | сколько зависших ресурсов всего                                                                                   |
+| `criticalCount`    | `number`                                 | сколько критичных ресурсов в документе                                                                            |
+| `vueMounted`       | `boolean`                                | в документе есть `[data-v-app]`: Vue смонтирован, но плагин guard так и не вызвал `mounted()`                     |
+| `domContentLoaded` | `boolean`                                | `DOMContentLoaded` уже был; `false` при `readyState: 'complete'` — загрузку остановили до запуска entry (с 1.1.0) |
+| `errors`           | `{ message: string; source?: string }[]` | первые три ошибки до монтирования (см. ниже)                                                                      |
 
 Тип — `LoadTimeoutDetail` в `src/runtime/chunk-reload-guard.ts`.
 
@@ -651,6 +697,7 @@ window.dispatchEvent(new CustomEvent('app:load-timeout', { detail }))
   pendingCount: 1,
   criticalCount: 5,
   vueMounted: false,
+  domContentLoaded: false,
   errors: [],
 }
 ```
@@ -672,6 +719,7 @@ window.dispatchEvent(new CustomEvent('app:load-timeout', { detail }))
   pendingCount: 0,
   criticalCount: 5,
   vueMounted: false,
+  domContentLoaded: false,
   errors: [
     {
       message: "Uncaught TypeError: Cannot read properties of undefined (reading 'use')",
@@ -708,7 +756,9 @@ window.dispatchEvent(new CustomEvent('app:load-timeout', { detail }))
 `load`. nuxt-sentry 0.12.x понимает событие, но стадий не знает: все отчёты ложатся в одну issue. Отчётов с SDK-пути
 нет — дубля не получается. Версии 0.9.0 и 1.0.0 формат события не меняют (0.9.0 — только когда оно приходит: на
 SSR-документе реже, см. «SSR-документы»; 1.0.0 — только серверная часть), поэтому пара остаётся прежней по содержанию:
-nuxt-sentry ≥ 0.13.0, а на проекте с Nitro v3 — линейка 1.x nuxt-sentry.
+nuxt-sentry ≥ 0.13.0, а на проекте с Nitro v3 — линейка 1.x nuxt-sentry. 1.1.0 добавляет в `detail` поле
+`domContentLoaded`: тегом `load.domContentLoaded` его доносит nuxt-sentry ≥ 2.1.0, более старый поле молча пропускает
+(issue и заголовок те же).
 
 ## Опции
 
@@ -788,9 +838,11 @@ bun run lint
 `defineEventHandler` из `nuxt/server`. Unit-тесты серверных плагинов берут настоящий `nuxt/server`: заглушены только
 `nitro` и виртуальные модули конфига (`vitest.config.ts`).
 
-Браузерные e2e (`test/e2e/origin-fallback-spa.test.ts`) идут через Playwright (`playwright-core` 1.65.1 → Chromium 159). Браузер
-ставится один раз: `bunx playwright-core install chromium` (в CI — шаг workflow; в lane Chromium уже лежит в
-`PLAYWRIGHT_BROWSERS_PATH`).
+Браузерные e2e (`test/e2e/origin-fallback-spa.test.ts`, `test/e2e/stopped-load-spa.test.ts`) идут через Playwright
+(`playwright-core` 1.65.1 → Chromium 159). Браузер ставится один раз: `bunx playwright-core install chromium` (в CI — шаг
+workflow). Общий кэш `PLAYWRIGHT_BROWSERS_PATH` в lane может держать ревизию соседнего проекта: тогда ставить в свой
+каталог — `PLAYWRIGHT_BROWSERS_PATH=$PWD/.tmp/pw-browsers bunx playwright-core install chromium` и тот же
+`PLAYWRIGHT_BROWSERS_PATH` у `bun run test`.
 
 ## License
 

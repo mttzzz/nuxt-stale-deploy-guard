@@ -1,8 +1,10 @@
 import { CHUNK_RELOAD_COOLDOWN_KEY, CHUNK_RELOAD_COOLDOWN_MS } from "./chunk-reload-guard.js";
+import { DEAD_LOAD_SCREEN_HELPERS } from "./dead-load-screen.js";
 import { buildInlineScreenHelpers } from "./inline-screen.js";
 import { LOAD_SCAN_HELPERS } from "./load-scan.js";
 import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from "./screen-config.js";
 import { STALE_CHUNK_PATTERNS } from "./stale-chunk.js";
+import { STOPPED_LOAD_HELPERS } from "./stopped-load.js";
 export const DEAD_LOAD_SCRIPT_KEY = "stale-deploy-guard-dead-load";
 export const DEAD_LOAD_SCRIPT_PRIORITY = -1;
 export const DEFAULT_LOAD_TIMEOUT_MS = 45e3;
@@ -16,6 +18,8 @@ export function buildDeadLoadScript(config = DEFAULT_CONFIG) {
   return String.raw`(function () {
 ${buildInlineScreenHelpers(config)}
 ${LOAD_SCAN_HELPERS}
+${DEAD_LOAD_SCREEN_HELPERS}
+${STOPPED_LOAD_HELPERS}
   var MARKER = 'sdg-retry';
   var STALE_PATTERNS = ${STALE_PATTERNS_LITERAL};
   var COOLDOWN_KEY = ${JSON.stringify(CHUNK_RELOAD_COOLDOWN_KEY)};
@@ -50,6 +54,7 @@ ${LOAD_SCAN_HELPERS}
       win.addEventListener('unhandledrejection', onRejection);
     } catch (e) {}
   }
+  var stoppedLoad = watchStoppedLoad(!ssr, isVisible, reloadStopped);
 
   function hasMarker() {
     return new RegExp('[?&]' + MARKER + '(=|&|$)').test(win.location.search);
@@ -152,6 +157,7 @@ ${LOAD_SCAN_HELPERS}
     detail.pendingCount = scan.pendingCount;
     detail.criticalCount = scan.criticalCount;
     detail.vueMounted = hasVueApp();
+    detail.domContentLoaded = stoppedLoad.domContentLoaded();
     detail.errors = errors;
   }
 
@@ -180,37 +186,24 @@ ${LOAD_SCAN_HELPERS}
     noteError(rejectionMessage(event ? event.reason : undefined));
   }
 
+  function reloadStopped() {
+    if (handled || mounted || shared.takenOver || hasMarker() || guardReloadedRecently()) {
+      return;
+    }
+    try {
+      win.location.replace(retryUrl('stopped'));
+    } catch (e) {
+      return;
+    }
+    handled = true;
+    stoppedLoad.unwatch();
+    try {
+      present('loading');
+    } catch (e) {}
+  }
+
   function present(state) {
-    if (current && current.parentNode) {
-      current.parentNode.removeChild(current);
-    }
-    var theme = sdgTheme();
-    var overlay = sdgOverlay(theme);
-    overlay.setAttribute('data-sdg-dead-load', '');
-    overlay.setAttribute('data-sdg-state', state);
-    var card = sdgCard(overlay);
-    var button = null;
-    if (state === 'loading') {
-      overlay.setAttribute('role', 'status');
-      sdgAdd(card, 'p', 'margin:0;font-size:18px;line-height:1.4;font-weight:600;text-align:center', CFG.texts.loading);
-    } else {
-      overlay.setAttribute('role', 'dialog');
-      overlay.setAttribute('aria-modal', 'true');
-      overlay.setAttribute('aria-labelledby', 'sdg-dead-load-title');
-      sdgTitle(card, theme, CFG.texts.failedTitle).id = 'sdg-dead-load-title';
-      sdgText(card, CFG.texts.failedAdvice);
-      button = sdgButton(card, theme, CFG.texts.reload);
-      button.onclick = function () {
-        win.location.reload();
-      };
-    }
-    sdgShow(overlay);
-    current = overlay;
-    if (button) {
-      try {
-        button.focus();
-      } catch (e) {}
-    }
+    current = showDeadLoadScreen(state, current);
   }
 
   function messageOf(value) {
@@ -305,6 +298,7 @@ ${LOAD_SCAN_HELPERS}
   shared.mounted = function () {
     mounted = true;
     stopWatchdog();
+    stoppedLoad.unwatch();
   };
 })();`;
 }

@@ -1,8 +1,10 @@
 import { CHUNK_RELOAD_COOLDOWN_KEY, CHUNK_RELOAD_COOLDOWN_MS } from './chunk-reload-guard'
+import { DEAD_LOAD_SCREEN_HELPERS } from './dead-load-screen'
 import { buildInlineScreenHelpers, type InlineScreenConfig } from './inline-screen'
 import { LOAD_SCAN_HELPERS } from './load-scan'
 import { DEFAULT_SCREEN_THEME, DEFAULT_SCREEN_TEXTS } from './screen-config'
 import { STALE_CHUNK_PATTERNS } from './stale-chunk'
+import { STOPPED_LOAD_HELPERS } from './stopped-load'
 
 /*
  * Inline-скрипт «мёртвая первая загрузка»: сбой чанка/entry ДО `app:mounted` (Sentry KP-MODMB-COM-1H). Модуль
@@ -34,13 +36,13 @@ import { STALE_CHUNK_PATTERNS } from './stale-chunk'
  *      `isStaleChunkError`, что и раньше). Любой из них сработает один раз за загрузку страницы: первый
  *      сбой побеждает, остальные игнорируются.
  *   3. HEAD-проб нет: скрипт реагирует сразу.
- *   4. Защита от петли — маркер `sdg-retry` в query текущего URL (значение `chunk` | `entry` — kind сбоя; по
- *      нему считаются успешные повторы в логах шлюза). Первый pre-mount сбой на URL БЕЗ маркера → оверлей
- *      «Загружаем страницу…» (`data-sdg-state="loading"`) → `location.replace` на тот же URL + `sdg-retry=<kind>`
- *      (путь, прочие параметры и hash сохраняются; смена URL заодно обходит HTTP-кеш устаревшего HTML). Повтор идёт
- *      ВТОРЫМ путём: если задан runtime `app.cdnURL`, сервер на документ с маркером отвечает страницей, где ассеты
- *      сборки лежат на собственном origin, а не на CDN (`server/plugin.ts`, `origin-fallback.ts`), — сбой пути до CDN,
- *      из-за которого страница не загрузилась, повтор уже не затрагивает.
+ *   4. Защита от петли — маркер `sdg-retry` в query текущего URL (значение `chunk` | `entry` — kind сбоя, `stopped` —
+ *      повтор остановленной загрузки, п. 9; по нему считаются успешные повторы в логах шлюза). Первый pre-mount сбой
+ *      на URL БЕЗ маркера → оверлей «Загружаем страницу…» (`data-sdg-state="loading"`) → `location.replace` на тот же
+ *      URL + `sdg-retry=<kind>` (путь, прочие параметры и hash сохраняются; смена URL заодно обходит HTTP-кеш
+ *      устаревшего HTML). Повтор идёт ВТОРЫМ путём: если задан runtime `app.cdnURL`, сервер на документ с маркером
+ *      отвечает страницей, где ассеты сборки лежат на собственном origin, а не на CDN (`server/plugin.ts`,
+ *      `origin-fallback.ts`), — сбой пути до CDN, из-за которого страница не загрузилась, повтор уже не затрагивает.
  *      Сбой на URL, где маркер УЖЕ есть (любое значение), → экран «Страница не загрузилась»
  *      (`data-sdg-state="failed"`), без перезагрузки. Кнопка «Обновить» — `location.reload()`: маркер остаётся,
  *      одно нажатие = одна попытка. Если `location.replace` недоступен (бросает), скрипт сразу идёт на экран
@@ -78,9 +80,9 @@ import { STALE_CHUNK_PATTERNS } from './stale-chunk'
  *      Счётчик дорос до `loadTimeoutMs`, а приложение НЕ смонтировалось и пользователю НЕ показан экран «страница
  *      не загрузилась» — событие `app:load-timeout` (контракт `LoadTimeoutDetail` — chunk-reload-guard.ts:
  *      `timeoutMs`, `visibleMs`, `hiddenMs`, `elapsedMs`, `url`, `kind?` и диагностика `stage`, `host?`,
- *      `readyState`, `online`, `pending`, `pendingCount`, `criticalCount`, `vueMounted`, `errors`). Ровно один
- *      раз за документ, в момент достижения порога: ни дополнительных событий, ни отложенной отправки на
- *      `pagehide`. Смысл: поймать «мёртвую первую загрузку» без ошибки в консоли (зависший entry, минувший
+ *      `readyState`, `online`, `pending`, `pendingCount`, `criticalCount`, `vueMounted`, `domContentLoaded`,
+ *      `errors`). Ровно один раз за документ, в момент достижения порога: ни дополнительных событий, ни отложенной
+ *      отправки на `pagehide`. Смысл: поймать «мёртвую первую загрузку» без ошибки в консоли (зависший entry, минувший
  *      CDN, зависший стиль в head, редирект на пустую страницу) — там, где ни один обработчик сбоя не
  *      сработал и в Sentry тишина. Автоповтор watchdog НЕ гасит: страница должна была уйти на перезагрузку;
  *      если не ушла — это ровно тот случай, о котором нужен отчёт (в detail попадает `kind` увиденного сбоя).
@@ -101,14 +103,19 @@ import { STALE_CHUNK_PATTERNS } from './stale-chunk'
  *      зависших критичных ресурсов есть стиль (`stylePending`: пока он не пришёл, отрисовка заблокирована и страница
  *      действительно пуста), иначе молча останавливается. Документ без метки — SPA-оболочка (при `ssr: false`,
  *      глобальном или по `routeRules`, Nuxt не создаёт приложение на сервере и серверные плагины там не
- *      исполняются) — ведёт себя ровно как в пунктах 1–7.
+ *      исполняются) — ведёт себя ровно как в пунктах 1–7 и 9.
+ *   9. Остановленная загрузка (Sentry KP-MODMB-COM-1N): загрузку оборвали после скрипта, но до запуска entry —
+ *      `readyState` `complete` без `DOMContentLoaded`, entry не исполнится. Признак и момент — stopped-load.ts: ОДИН
+ *      повтор (`sdg-retry=stopped`, оверлей «Загружаем страницу…»), когда вкладка СТАНОВИТСЯ видимой, и не на
+ *      уходящем документе. Не повторяется по тем же правилам, что автоповтор п. 4 (`handled`, `mounted()`,
+ *      `takenOver`, маркер, штамп guard'а), и на SSR-документе; `replace` бросил — отчитается watchdog.
  *
  * Мост для клиентского плагина — глобал `window.__sdgDeadLoad` (общее состояние из inline-screen.ts):
  *   - `fail(kind, error?, url?)` — сообщить о pre-mount сбое (`kind`: `'chunk'` | `'entry'`; иное значение
  *     считается `'chunk'`); идемпотентно;
  *   - `mounted()` — приложение смонтировалось: дальше скрипт ни на что не реагирует (уже показанный экран
  *     не убирается: смонтированное приложение могло показать страницу ошибки Nuxt, и он честнее) и
- *     останавливается watchdog;
+ *     останавливается watchdog и наблюдение за остановленной загрузкой (п. 9);
  *   - `handled()` — «этот документ уже пережил сбой»: true с первого обработанного `fail` (ветка автоповтора,
  *     ветка экрана «не загрузилась» и молчаливое поглощение сбоя на SSR-документе), дальше только true. Нужен
  *     клиентскому плагину: после автоповтора или экрана документ уходит (навигация обрывает загрузку CSS его
@@ -117,9 +124,9 @@ import { STALE_CHUNK_PATTERNS } from './stale-chunk'
  * Типы и чтение моста — `dead-load-bridge.ts` (плагин не импортирует этот модуль, чтобы текст скрипта не попал
  * в клиентский бандл). Нет глобала (dev, старый кешированный HTML) — плагин работает как раньше.
  *
- * Оформление и хелперы — inline-screen.ts (палитра и тексты проекта: опции модуля `theme`/`texts`, дефолты —
- * палитра ai.pushka.biz и её русские тексты; тёмная по умолчанию, светлая при `html.light` или
- * `prefers-color-scheme: light`; ES5; CSP: как и сам payload Nuxt, inline-скрипту при строгом CSP нужен
+ * Оформление и хелперы — inline-screen.ts, оверлей — dead-load-screen.ts (палитра и тексты проекта: опции модуля
+ * `theme`/`texts`, дефолты — палитра ai.pushka.biz и её русские тексты; тёмная по умолчанию, светлая при `html.light`
+ * или `prefers-color-scheme: light`; ES5; CSP: как и сам payload Nuxt, inline-скрипту при строгом CSP нужен
  * nonce/hash). Корень оверлея несёт `data-sdg-dead-load` (пустое значение) и `data-sdg-state`. Если `<body>`
  * ещё нет (сбой пришёл, пока парсится head), оверлей кладётся в `<html>`. В тексте скрипта нельзя бэктики,
  * `${`, `</script`, `<!--` и комментарии — они выше.
@@ -152,6 +159,8 @@ export function buildDeadLoadScript(config: InlineScreenConfig = DEFAULT_CONFIG)
   return String.raw`(function () {
 ${buildInlineScreenHelpers(config)}
 ${LOAD_SCAN_HELPERS}
+${DEAD_LOAD_SCREEN_HELPERS}
+${STOPPED_LOAD_HELPERS}
   var MARKER = 'sdg-retry';
   var STALE_PATTERNS = ${STALE_PATTERNS_LITERAL};
   var COOLDOWN_KEY = ${JSON.stringify(CHUNK_RELOAD_COOLDOWN_KEY)};
@@ -186,6 +195,7 @@ ${LOAD_SCAN_HELPERS}
       win.addEventListener('unhandledrejection', onRejection);
     } catch (e) {}
   }
+  var stoppedLoad = watchStoppedLoad(!ssr, isVisible, reloadStopped);
 
   function hasMarker() {
     return new RegExp('[?&]' + MARKER + '(=|&|$)').test(win.location.search);
@@ -288,6 +298,7 @@ ${LOAD_SCAN_HELPERS}
     detail.pendingCount = scan.pendingCount;
     detail.criticalCount = scan.criticalCount;
     detail.vueMounted = hasVueApp();
+    detail.domContentLoaded = stoppedLoad.domContentLoaded();
     detail.errors = errors;
   }
 
@@ -316,37 +327,24 @@ ${LOAD_SCAN_HELPERS}
     noteError(rejectionMessage(event ? event.reason : undefined));
   }
 
+  function reloadStopped() {
+    if (handled || mounted || shared.takenOver || hasMarker() || guardReloadedRecently()) {
+      return;
+    }
+    try {
+      win.location.replace(retryUrl('stopped'));
+    } catch (e) {
+      return;
+    }
+    handled = true;
+    stoppedLoad.unwatch();
+    try {
+      present('loading');
+    } catch (e) {}
+  }
+
   function present(state) {
-    if (current && current.parentNode) {
-      current.parentNode.removeChild(current);
-    }
-    var theme = sdgTheme();
-    var overlay = sdgOverlay(theme);
-    overlay.setAttribute('data-sdg-dead-load', '');
-    overlay.setAttribute('data-sdg-state', state);
-    var card = sdgCard(overlay);
-    var button = null;
-    if (state === 'loading') {
-      overlay.setAttribute('role', 'status');
-      sdgAdd(card, 'p', 'margin:0;font-size:18px;line-height:1.4;font-weight:600;text-align:center', CFG.texts.loading);
-    } else {
-      overlay.setAttribute('role', 'dialog');
-      overlay.setAttribute('aria-modal', 'true');
-      overlay.setAttribute('aria-labelledby', 'sdg-dead-load-title');
-      sdgTitle(card, theme, CFG.texts.failedTitle).id = 'sdg-dead-load-title';
-      sdgText(card, CFG.texts.failedAdvice);
-      button = sdgButton(card, theme, CFG.texts.reload);
-      button.onclick = function () {
-        win.location.reload();
-      };
-    }
-    sdgShow(overlay);
-    current = overlay;
-    if (button) {
-      try {
-        button.focus();
-      } catch (e) {}
-    }
+    current = showDeadLoadScreen(state, current);
   }
 
   function messageOf(value) {
@@ -441,6 +439,7 @@ ${LOAD_SCAN_HELPERS}
   shared.mounted = function () {
     mounted = true;
     stopWatchdog();
+    stoppedLoad.unwatch();
   };
 })();`
 }

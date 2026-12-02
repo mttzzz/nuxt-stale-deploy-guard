@@ -73,7 +73,17 @@ export interface Page {
   /* Вкладка стала видимой/скрытой: меняет `document.visibilityState` и шлёт `visibilitychange`
      (`silent` — состояние меняется, события нет). */
   setVisibility: (state: Visibility, options?: { silent?: boolean }) => void
-  setReadyState: (state: 'loading' | 'interactive' | 'complete') => void
+  /* Меняет `document.readyState`; `event: true` — ещё и шлёт `readystatechange`, как браузер (по умолчанию молча). */
+  setReadyState: (state: 'loading' | 'interactive' | 'complete', options?: { event?: boolean }) => void
+  /* `DOMContentLoaded` на document: парсер дошёл до конца и deferred-скрипты (entry) исполнились. */
+  domContentLoaded: () => void
+  /* Загрузку документа остановили (кнопка «Стоп», Esc, `window.stop()`): `readyState` → `complete` с
+     `readystatechange`, а `DOMContentLoaded` не приходит. */
+  stopLoading: () => void
+  /* Документ уходит: `beforeunload` (навигация из страницы) или `pagehide` (коммит новой навигации). */
+  leave: (type: 'beforeunload' | 'pagehide') => void
+  /* `pageshow`; `persisted: true` — документ вернулся из bfcache. */
+  pageShow: (persisted: boolean) => void
   setOnline: (online: boolean) => void
   /* Абсолютные URL, по которым в Resource Timing уже есть запись (ресурс дозагружен); массив живой. */
   resourceEntries: string[]
@@ -179,6 +189,31 @@ export function createPage(options: PageOptions = {}): Page {
   })
   let readyState: string = options.readyState ?? document.readyState
   Object.defineProperty(document, 'readyState', { get: () => readyState, configurable: true })
+  /* Сам happy-dom шлёт `readystatechange` (complete) без `DOMContentLoaded`, когда кончились его внутренние задачи, —
+     для скрипта это неотличимо от остановленной загрузки. Жизненный цикл документа в тестах ведёт только тест:
+     событие happy-dom гасим (слушатель стоит раньше скрипта), а своё (`setReadyState(…, { event: true })`)
+     пропускаем. */
+  let ownReadyStateEvent = false
+  document.addEventListener(
+    'readystatechange',
+    (event) => {
+      if (!ownReadyStateEvent) {
+        event.stopImmediatePropagation()
+      }
+    },
+    { capture: true },
+  )
+  function setReadyState(state: 'loading' | 'interactive' | 'complete', { event = false } = {}) {
+    readyState = state
+    if (event) {
+      ownReadyStateEvent = true
+      try {
+        document.dispatchEvent(new window.Event('readystatechange'))
+      } finally {
+        ownReadyStateEvent = false
+      }
+    }
+  }
   let online = options.online ?? true
   Object.defineProperty(window.navigator, 'onLine', { get: () => online, configurable: true })
 
@@ -248,8 +283,20 @@ export function createPage(options: PageOptions = {}): Page {
         document.dispatchEvent(new window.Event('visibilitychange'))
       }
     },
-    setReadyState(state) {
-      readyState = state
+    setReadyState,
+    domContentLoaded() {
+      document.dispatchEvent(new window.Event('DOMContentLoaded'))
+    },
+    stopLoading() {
+      setReadyState('complete', { event: true })
+    },
+    leave(type) {
+      window.dispatchEvent(new window.Event(type))
+    },
+    pageShow(persisted) {
+      const event = new window.Event('pageshow')
+      Object.assign(event, { persisted })
+      window.dispatchEvent(event)
     },
     setOnline(next) {
       online = next

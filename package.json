@@ -1,6 +1,6 @@
 {
   "name": "@mttzzz/nuxt-stale-deploy-guard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Nuxt module (Nuxt 4.7+, Nitro v3 only): Cache-Control headers + verify-before-reload chunk guard for SPA deploys",
   "license": "MIT",
   "repository": "github:mttzzz/nuxt-stale-deploy-guard",

@@ -194,7 +194,8 @@ export interface LoadTimeoutError {
  *     `network`: хост первого зависшего ресурса, а если зависших нет (документ ещё стримится) — `location.host`;
  *   - `readyState` — `document.readyState`; `online` — `navigator.onLine` (`true`, если свойства нет);
  *     `vueMounted` — в документе есть элемент с `[data-v-app]`: Vue смонтирован, но плагин guard `mounted()`
- *     так и не вызвал;
+ *     так и не вызвал; `domContentLoaded` — `DOMContentLoaded` документа уже был (`false` при
+ *     `readyState: 'complete'` — загрузку остановили до запуска entry, см. п. 9 в dead-load.ts);
  *   - `errors` — первые три ошибки ДО монтирования (пустой массив, если их не было). */
 export interface LoadTimeoutDetail {
   reason: 'load-timeout'
@@ -212,6 +213,7 @@ export interface LoadTimeoutDetail {
   pendingCount: number
   criticalCount: number
   vueMounted: boolean
+  domContentLoaded: boolean
   errors: LoadTimeoutError[]
 }
 

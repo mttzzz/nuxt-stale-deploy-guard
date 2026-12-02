@@ -83,6 +83,7 @@ describe('диагностика — стадия network: не пришли р�
       pendingCount: 1,
       criticalCount: 5,
       vueMounted: false,
+      domContentLoaded: false,
       errors: [],
     })
   })
@@ -191,6 +192,7 @@ describe('диагностика — стадия boot: всё пришло, п�
       pendingCount: 0,
       criticalCount: 5,
       vueMounted: false,
+      domContentLoaded: false,
       errors: [
         {
           message: "Uncaught TypeError: Cannot read properties of undefined (reading 'use')",
@@ -207,6 +209,21 @@ describe('диагностика — стадия boot: всё пришло, п�
     page.document.querySelector<HTMLElement>('#__nuxt')!.dataset.vApp = ''
 
     expect(report(page)).toMatchObject({ stage: 'boot', vueMounted: true })
+  })
+
+  it('DOMContentLoaded был (entry исполнился, а приложение не поднялось): domContentLoaded true', () => {
+    const page = startPage('', { readyState: 'interactive' })
+    page.domContentLoaded()
+    page.setReadyState('complete', { event: true })
+
+    expect(report(page)).toMatchObject({ stage: 'boot', readyState: 'complete', domContentLoaded: true })
+  })
+
+  it('загрузку остановили до запуска entry (complete без DOMContentLoaded): domContentLoaded false', () => {
+    const page = startPage('', { readyState: 'interactive' })
+    page.stopLoading()
+
+    expect(report(page)).toMatchObject({ stage: 'boot', readyState: 'complete', domContentLoaded: false })
   })
 })
 
